@@ -82,6 +82,7 @@ const GAME_STATES = Object.freeze({
   PLAYING: "playing",
   PAUSED: "paused",
   LEVEL_COMPLETE: "level_complete",
+  GAME_OVER: "gameover",
 });
 
 const LEVELS = Object.freeze([
@@ -91,6 +92,7 @@ const LEVELS = Object.freeze([
     difficulty: "Beginner",
     description: "Tutorial: Explore the room, ignite one Cooling Ember, align a bumper wall, and unlock the exit door.",
     sector: "THE FIRST SPARK • Beginner",
+    rewardBadge: "Spark Ignition License",
     spawn: { x: 220, y: 608 },
     doors: [
       { x: 1035, y: 608, label: "EXIT-01", requiredThermopiles: [0] },
@@ -102,6 +104,7 @@ const LEVELS = Object.freeze([
     difficulty: "Beginner",
     description: "Complicated chute storage room: link angled bumper walls along a longer path to charge the Thermopile.",
     sector: "THE REBOUND CHALLENGE • Beginner",
+    rewardBadge: "Dual-Rebound Calibration",
     spawn: { x: 110, y: 608 },
     doors: [
       { x: 1165, y: 608, label: "EXIT-02", requiredThermopiles: [0] },
@@ -113,6 +116,7 @@ const LEVELS = Object.freeze([
     difficulty: "Easy",
     description: "Terraced silo passage: climb multi-tier chutes, align multiple bumper walls, and charge dual thermopiles.",
     sector: "THE SILO PASSAGE • Easy",
+    rewardBadge: "Silo Passage Clearance",
     spawn: { x: 105, y: 608 },
     doors: [
       { x: 1170, y: 608, label: "EXIT-03", requiredThermopiles: [0, 1] },
@@ -124,6 +128,7 @@ const LEVELS = Object.freeze([
     difficulty: "Easy",
     description: "Clogged auger sector: avoid jammed hopper machinery, rebound heat pulses cleanly, and charge dual thermopiles.",
     sector: "THE HOPPER HAZARD • Easy",
+    rewardBadge: "Auger Hazard Shield",
     spawn: { x: 88, y: 608 },
     doors: [
       { x: 1170, y: 608, label: "EXIT-04", requiredThermopiles: [0, 1] },
@@ -135,6 +140,7 @@ const LEVELS = Object.freeze([
     difficulty: "Moderate",
     description: "Active auger sector: avoid cycling clogged hoppers, time rebounds past moving barriers, and charge all 3 thermopiles.",
     sector: "THE MOVING MACHINERY • Moderate",
+    rewardBadge: "Conveyor Timing Seal",
     spawn: { x: 96, y: 608 },
     doors: [
       { x: 1170, y: 608, label: "EXIT-05", requiredThermopiles: [0, 1, 2] },
@@ -146,6 +152,7 @@ const LEVELS = Object.freeze([
     difficulty: "Moderate",
     description: "Thermal conduit labyrinth: navigate around the central baffle pillar and cycling hoppers, charge arrays sequentially, and solve the 3-bounce vault puzzle.",
     sector: "THE THERMAL MAZE • Moderate",
+    rewardBadge: "Thermal Maze Key",
     spawn: { x: 84, y: 608 },
     doors: [
       { x: 1170, y: 608, label: "EXIT-06", requiredThermopiles: [0, 1, 2] },
@@ -157,6 +164,7 @@ const LEVELS = Object.freeze([
     difficulty: "Final Challenge",
     description: "Grand finale: master timed hopper barriers, sequential thermopiles, and multi-bounce vault circuits to unlock the Vault Gate.",
     sector: "THE FINAL HARVEST • Final Challenge",
+    rewardBadge: "Granary Master Crown",
     spawn: { x: 86, y: 608 },
     doors: [
       { x: 1152, y: 608, width: 78, height: 118, label: "VAULT-GATE", requiredThermopiles: [0, 1, 2] },
@@ -747,11 +755,14 @@ class Player {
     this.maxFallSpeed = 840;
     this.jumpVelocity = -720;
 
+    this.maxLives = 3;
+    this.lives = this.maxLives;
+    this.lifeLossFlash = 0;
     this.reset(x, y);
   }
 
   /** Resets position, velocity, collision state, and animation timers. */
-  reset(x = CONFIG.LOGICAL_WIDTH * 0.5, y = 608) {
+  reset(x = CONFIG.LOGICAL_WIDTH * 0.5, y = 608, resetLives = true) {
     this.x = x;
     this.y = y;
     this.vx = 0;
@@ -784,12 +795,18 @@ class Player {
     this.damageFlash = 0;
     this.invulnTimer = 0;
     this.damageCount = 0;
+    if (resetLives) {
+      this.lives = this.maxLives;
+    }
+    this.lifeLossFlash = 0;
   }
 
-  /** Applies hazard damage flash & brief invulnerability, and optionally respawns to safety. */
+  /** Applies hazard damage flash & brief invulnerability, decrements lives, and optionally respawns to safety. */
   takeHazardDamage(respawnX = null, respawnY = null) {
     this.damageCount += 1;
+    this.lives = Math.max(0, (this.lives ?? this.maxLives) - 1);
     this.damageFlash = 1.0;
+    this.lifeLossFlash = 1.0;
     this.invulnTimer = 1.1;
     if (respawnX !== null && respawnY !== null) {
       this.x = respawnX;
@@ -821,6 +838,9 @@ class Player {
     this._updateDust(dt);
     if (this.damageFlash > 0) {
       this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
+    }
+    if (this.lifeLossFlash > 0) {
+      this.lifeLossFlash = Math.max(0, this.lifeLossFlash - dt * 1.4);
     }
     if (this.invulnTimer > 0) {
       this.invulnTimer = Math.max(0, this.invulnTimer - dt);
@@ -2444,6 +2464,8 @@ class EnergyPulse {
       for (const tp of thermopiles) {
         if (this._circleIntersectsRect(tp)) {
           const result = tp.receivePulse(this);
+          this.hitThermopile = tp;
+          this.chargeResult = result;
           this.trail.push({ x: this.x, y: this.y });
           this.alive = false;
           if (result.accepted) {
@@ -3196,12 +3218,15 @@ class GameState {
     this.unlockedLevel = 1;
     this.completedLevels = new Set();
     this.levelScores = {};
+    this.levelStars = {};
+    this.unlockedRewards = [];
     this.lastEarnedScore = 0;
+    this.lastRewardBreakdown = null;
     this.settings = {
       volume: 70,
       sfxEnabled: true,
       ambientParticles: true,
-      showTelemetry: true,
+      showTelemetry: false,
     };
 
     this.loadSettings();
@@ -3221,16 +3246,19 @@ class GameState {
     this.fps = 0;
     this.showDebug = this.settings.showTelemetry;
     this.lastUnlockMessage = "";
+    this.liveScore = 0;
+    this.displayScore = this.totalScore;
+    this.lastRewardBreakdown = null;
 
-    // Core game resource placeholders for future phases
+    // Core game resource placeholders
     this.thermopileTemp = 312.4;
     this.granaryReserves = 100;
     this.currentSector = LEVELS[0].sector;
 
     // Reset reusable explorer character on the central granary deck
-    this.player.reset(CONFIG.LOGICAL_WIDTH * 0.5, 608);
+    this.player.reset(CONFIG.LOGICAL_WIDTH * 0.5, 608, true);
 
-    // Entity collections ready for upcoming systems
+    // Entity collections
     this.entities = [];
   }
 
@@ -3241,28 +3269,45 @@ class GameState {
     this.currentLevel = levelInfo.number;
     this.currentSector = levelInfo.sector;
     this.sessionTime = 0;
+    this.liveScore = 0;
+    this.displayScore = this.totalScore;
+    this.lastRewardBreakdown = null;
     this.thermopileTemp = 305 + levelInfo.number * 7.2;
     this.granaryReserves = 100;
-    this.player.reset(spawn.x, spawn.y);
+    this.player.reset(spawn.x, spawn.y, true);
   }
 
   get totalScore() {
     return Object.values(this.levelScores).reduce((sum, s) => sum + (Number(s) || 0), 0);
   }
 
-  /** Marks the given level completed, records best score, and unlocks the next sequential level. */
-  completeLevel(levelNumber, earnedScore = 0) {
+  get activeScore() {
+    return this.totalScore + this.liveScore;
+  }
+
+  /** Marks the given level completed, records best score/stars/rewards, and unlocks the next sequential level. */
+  completeLevel(levelNumber, earnedScore = 0, stars = 1, rewardBadge = null) {
     this.completedLevels.add(levelNumber);
     const prevBest = this.levelScores[levelNumber] || 0;
     this.lastEarnedScore = Math.max(0, Math.round(earnedScore));
     this.levelScores[levelNumber] = Math.max(prevBest, this.lastEarnedScore);
-    let newlyUnlocked = null;
 
+    const prevStars = this.levelStars[levelNumber] || 0;
+    this.levelStars[levelNumber] = Math.max(prevStars, Math.max(1, Math.min(3, stars)));
+
+    const badge = rewardBadge || (LEVELS[levelNumber - 1] && LEVELS[levelNumber - 1].rewardBadge);
+    if (badge && !this.unlockedRewards.includes(badge)) {
+      this.unlockedRewards.push(badge);
+    }
+
+    let newlyUnlocked = null;
     if (levelNumber >= this.unlockedLevel && levelNumber < LEVELS.length) {
       this.unlockedLevel = levelNumber + 1;
       newlyUnlocked = this.unlockedLevel;
     }
 
+    this.liveScore = 0;
+    this.displayScore = this.totalScore;
     this.saveProgress();
     return newlyUnlocked;
   }
@@ -3272,7 +3317,12 @@ class GameState {
     this.unlockedLevel = 1;
     this.completedLevels.clear();
     this.levelScores = {};
+    this.levelStars = {};
+    this.unlockedRewards = [];
     this.lastEarnedScore = 0;
+    this.lastRewardBreakdown = null;
+    this.liveScore = 0;
+    this.displayScore = 0;
     this.saveProgress();
   }
 
@@ -3282,6 +3332,8 @@ class GameState {
         unlockedLevel: this.unlockedLevel,
         completedLevels: Array.from(this.completedLevels),
         levelScores: this.levelScores,
+        levelStars: this.levelStars,
+        unlockedRewards: this.unlockedRewards,
       };
       window.localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify(payload));
     } catch {
@@ -3306,10 +3358,18 @@ class GameState {
       if (parsed.levelScores && typeof parsed.levelScores === "object") {
         this.levelScores = { ...parsed.levelScores };
       }
+      if (parsed.levelStars && typeof parsed.levelStars === "object") {
+        this.levelStars = { ...parsed.levelStars };
+      }
+      if (Array.isArray(parsed.unlockedRewards)) {
+        this.unlockedRewards = parsed.unlockedRewards.filter((r) => typeof r === "string");
+      }
     } catch {
       this.unlockedLevel = 1;
       this.completedLevels = new Set();
       this.levelScores = {};
+      this.levelStars = {};
+      this.unlockedRewards = [];
     }
   }
 
@@ -4207,8 +4267,13 @@ class EnvironmentScene {
       new Thermopile({ cx: 1044, cy: 492, label: "Silo-02 Chute Array", alignmentDeg: -130 }),
     ];
 
-    const levelCfg = levelNumber >= 1 ? (LEVELS[levelNumber - 1] || LEVELS[3]) : LEVELS[3];
-    const doorDefs = Array.isArray(levelCfg.doors) ? levelCfg.doors : [];
+    const doorDefs =
+      levelNumber >= 1
+        ? (LEVELS[levelNumber - 1] && LEVELS[levelNumber - 1].doors) || []
+        : [
+            { x: 1020, y: 608, label: "AUX-01", requiredThermopiles: [0, 1] },
+            { x: 1165, y: 608, label: "AUX-02", requiredThermopiles: [1, 2] },
+          ];
     this.auxiliaryDoors = doorDefs.map((d) => new AuxiliaryDoor(d));
     this.resetEnergyMechanics();
   }
@@ -5599,10 +5664,10 @@ class EnvironmentScene {
       }),
       new TerracedPlatform({
         x: 825,
-        y: 422,
+        y: 448,
         width: 245,
         deckHeight: 20,
-        supportHeight: 186,
+        supportHeight: 160,
         style: "hybrid",
       }),
       new TerracedPlatform({
@@ -5618,7 +5683,7 @@ class EnvironmentScene {
     this.chutes = [
       new GrainChute({ x1: 138, y1: 240, x2: 225, y2: 346, width: 22, pourDrop: 0 }),
       new GrainChute({ x1: 355, y1: 366, x2: 445, y2: 288, width: 20, pourDrop: 0 }),
-      new GrainChute({ x1: 735, y1: 288, x2: 845, y2: 432, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 735, y1: 288, x2: 845, y2: 458, width: 20, pourDrop: 0 }),
       new GrainChute({ x1: 1120, y1: 392, x2: 1035, y2: 468, width: 22, pourDrop: 42 }),
     ];
 
@@ -5630,7 +5695,7 @@ class EnvironmentScene {
     this.pipes = [
       new EnergyPipe([[405, 488], [405, 586], [1152, 586], [1152, 592]], { width: 11, phaseOffset: 0.2 }),
       new EnergyPipe([[930, 524], [930, 572], [1136, 572], [1136, 592]], { width: 11, phaseOffset: 1.0 }),
-      new EnergyPipe([[732, 366], [732, 560], [1120, 560], [1120, 592]], { width: 11, phaseOffset: 1.9 }),
+      new EnergyPipe([[732, 384], [732, 560], [1120, 560], [1120, 592]], { width: 11, phaseOffset: 1.9 }),
       new EnergyPipe([[146, 204], [490, 204], [490, 146]], { width: 10, phaseOffset: 2.5 }),
       new EnergyPipe([[625, 146], [625, 332]], { width: 12, phaseOffset: 0.7 }),
     ];
@@ -5638,7 +5703,7 @@ class EnvironmentScene {
     this.sackClusters = [
       new GrainSackCluster({ x: 200, y: 492, count: 3, hasCrate: true }),
       new GrainSackCluster({ x: 455, y: 278, count: 2, hasCrate: true }),
-      new GrainSackCluster({ x: 842, y: 422, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 842, y: 448, count: 2, hasCrate: false }),
       new GrainSackCluster({ x: 162, y: 608, count: 2, hasCrate: true }),
     ];
 
@@ -5660,7 +5725,7 @@ class EnvironmentScene {
       }),
       new CloggedHopper({
         x: 968,
-        y: 422,
+        y: 448,
         width: 58,
         height: 44,
         patrolMinX: 968,
@@ -5690,7 +5755,7 @@ class EnvironmentScene {
     this.embers = [
       new CoolingEmber({ x: 225, y: 356, label: "West Sky Ember", aimY: -0.68 }),
       new CoolingEmber({ x: 830, y: 278, label: "Vault Bridge Ember", aimY: -0.68 }),
-      new CoolingEmber({ x: 705, y: 550, label: "Harvester Conveyor Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 715, y: 550, label: "Harvester Conveyor Ember", aimY: -0.68 }),
     ];
 
     this.bumperWalls = [
@@ -5698,9 +5763,9 @@ class EnvironmentScene {
       new BumperWall({ cx: 562, cy: 240, width: 118, height: 18, angleDeg: 16, label: "Core Bridge Bumper" }),
       new BumperWall({ cx: 935, cy: 152, width: 120, height: 18, angleDeg: 20, label: "Upper Harvest Bumper" }),
       new BumperWall({ cx: 1052, cy: 198, width: 112, height: 18, angleDeg: -10, label: "Vault Drop Bumper" }),
-      new BumperWall({ cx: 885, cy: 352, width: 120, height: 18, angleDeg: -44, label: "Final Relay Bumper A" }),
-      new BumperWall({ cx: 1055, cy: 350, width: 112, height: 18, angleDeg: -38, label: "Final Relay Bumper B" }),
-      new BumperWall({ cx: 755, cy: 204, width: 122, height: 18, angleDeg: 18, label: "Final Vault Deflector C" }),
+      new BumperWall({ cx: 870, cy: 376, width: 120, height: 18, angleDeg: -44, label: "Final Relay Bumper A" }),
+      new BumperWall({ cx: 1062, cy: 374, width: 112, height: 18, angleDeg: -38, label: "Final Relay Bumper B" }),
+      new BumperWall({ cx: 755, cy: 226, width: 122, height: 18, angleDeg: 18, label: "Final Vault Deflector C" }),
     ];
 
     this.thermopiles = [
@@ -5721,7 +5786,7 @@ class EnvironmentScene {
       }),
       new Thermopile({
         cx: 732,
-        cy: 338,
+        cy: 356,
         label: "Stage 3 Master Harvest Array",
         alignmentDeg: -79,
         singleHitCharge: false,
@@ -5802,7 +5867,7 @@ class EnvironmentScene {
         kind: "chute",
         label: "West Bridge Ascent Chute",
       }),
-      CollisionUtils.createSlope(735, 278, 845, 422, {
+      CollisionUtils.createSlope(735, 278, 845, 448, {
         kind: "chute",
         label: "East Vault Descent Chute",
       }),
@@ -6119,6 +6184,73 @@ class EnvironmentScene {
     this.energySparks = [];
     this.worldHints = [];
     this.activePathPreview = null;
+
+    // Live HUD score, energy progress & animation states
+    this.levelScore = 0;
+    this.scorePopups = [];
+    this.hudScoreFlash = 0;
+    this.energyGainFlash = 0;
+    this.displayTotalEnergyPct = 0;
+    this._awardedTpIndices = new Set();
+    this._awardedDoorLabels = new Set();
+  }
+
+  /** Records live score gain & triggers HUD animated score popup. */
+  awardLiveScore(points, label = "SCORE") {
+    const pts = Math.max(0, Math.round(points));
+    if (pts <= 0) return;
+    this.levelScore += pts;
+    this.hudScoreFlash = 1.0;
+    this.scorePopups.push({
+      text: `+${pts} ${label}`,
+      life: 1.5,
+      maxLife: 1.5,
+    });
+    if (this.scorePopups.length > 4) {
+      this.scorePopups.shift();
+    }
+  }
+
+  /** Returns normalized active gameplay phase info across all 7 levels. */
+  getCurrentPhaseInfo() {
+    const banner = this.getTutorialBanner();
+    let phaseNumber = 1;
+    let phaseTitle = "Exploration";
+
+    if (this.isTutorialRoom) {
+      phaseNumber = Math.min(3, Math.max(1, this.tutorialPhase || 1));
+      phaseTitle = this.tutorialPhase >= 4
+        ? "Exit Door Ready"
+        : ["Granary Exploration", "Cooling Ember Discovery", "Basic Thermopile Alignment"][phaseNumber - 1];
+    } else if (this.activeLevelNumber === 2) {
+      phaseNumber = this.level2Phase || 4;
+      phaseTitle = ["First Energy Rebound", "Precision Alignment", "Auxiliary Door Activation"][phaseNumber - 4] || "Rebound Challenge";
+    } else if (this.activeLevelNumber === 3) {
+      phaseNumber = this.level3Phase || 7;
+      phaseTitle = ["Terraced Chute Navigation", "Multiple Bumper Walls", "Dual Thermopile Collection"][phaseNumber - 7] || "Silo Passage";
+    } else if (this.activeLevelNumber === 4) {
+      phaseNumber = this.level4Phase || 10;
+      phaseTitle = ["Clogged Auger Introduction", "Hopper Avoidance", "Safe Energy Collection"][phaseNumber - 10] || "Hopper Hazard";
+    } else if (this.activeLevelNumber === 5) {
+      phaseNumber = this.level5Phase || 13;
+      phaseTitle = ["Cycling Auger Hoppers", "Timed Energy Rebounds", "Multi-Point Activation"][phaseNumber - 13] || "Moving Machinery";
+    } else if (this.activeLevelNumber === 6) {
+      phaseNumber = this.level6Phase || 16;
+      phaseTitle = ["Complex Bumper Arrangements", "Multiple Cooling Embers", "Precision Door Unlocking"][phaseNumber - 16] || "Thermal Maze";
+    } else if (this.activeLevelNumber === 7) {
+      phaseNumber = this.level7Phase || 19;
+      phaseTitle = phaseNumber >= 20 ? "Final Auxiliary Door" : "Ultimate Thermopile Challenge";
+    } else {
+      phaseTitle = "Elevator Sector Core";
+    }
+
+    return {
+      phaseNumber,
+      totalPhases: 20,
+      phaseTitle,
+      tag: banner ? banner.tag : `PHASE ${phaseNumber} • ${phaseTitle.toUpperCase()}`,
+      text: banner ? banner.text : "Align bumpers & charge all Thermopile arrays to 100%.",
+    };
   }
 
   /** Returns the unlocked open AuxiliaryDoor the player has entered, or null. */
@@ -6341,6 +6473,13 @@ class EnvironmentScene {
     const readyEmbers = this.embers.filter((e) => e.state === EMBER_STATES.READY).length;
     const chargedArrays = this.thermopiles.filter((t) => t.isCharged).length;
     const openDoors = this.auxiliaryDoors.filter((d) => d.unlocked).length;
+    const energyCollected = Math.round(
+      this.thermopiles.reduce((sum, tp) => sum + tp.chargeValue, 0)
+    );
+    const maxEnergy = Math.max(100, this.thermopiles.length * 100);
+    const energyPercent = this.thermopiles.length > 0
+      ? Math.min(100, Math.round((energyCollected / maxEnergy) * 100))
+      : 100;
     return {
       readyEmbers,
       totalEmbers: this.embers.length,
@@ -6349,6 +6488,9 @@ class EnvironmentScene {
       openDoors,
       totalDoors: this.auxiliaryDoors.length,
       activePulses: this.energyPulses.length,
+      energyCollected,
+      maxEnergy,
+      energyPercent,
     };
   }
 
@@ -6477,15 +6619,20 @@ class EnvironmentScene {
         });
       }
     });
-    this.auxiliaryDoors.forEach((door) =>
+    this.auxiliaryDoors.forEach((door) => {
+      const wasUnlocked = door.unlocked;
       door.update(
         dt,
         this.thermopiles,
         player,
         audio,
         (sx, sy, count, burst) => this.spawnEnergySparks(sx, sy, count, burst)
-      )
-    );
+      );
+      if (!wasUnlocked && door.unlocked && !this._awardedDoorLabels.has(door.label)) {
+        this._awardedDoorLabels.add(door.label);
+        this.awardLiveScore(200, "DOOR OPEN");
+      }
+    });
 
     if (bounds) {
       for (let i = this.energyPulses.length - 1; i >= 0; i -= 1) {
@@ -6509,6 +6656,20 @@ class EnvironmentScene {
               valid: pulse.isValidHeatGradient,
             });
           }
+
+          if (pulse.hitThermopile && pulse.chargeResult && pulse.chargeResult.accepted) {
+            const gain = pulse.chargeResult.gain || 0;
+            const bounceBonus = Math.min(3, Math.max(0, pulse.angledReboundCount - 1)) * 75;
+            const pulsePts = gain * 3 + bounceBonus;
+            this.energyGainFlash = 1.0;
+            this.awardLiveScore(pulsePts, "ENERGY");
+            const tpIdx = this.thermopiles.indexOf(pulse.hitThermopile);
+            if (pulse.hitThermopile.isCharged && tpIdx !== -1 && !this._awardedTpIndices.has(tpIdx)) {
+              this._awardedTpIndices.add(tpIdx);
+              this.awardLiveScore(250, `TP-${tpIdx + 1} ACTIVE`);
+            }
+          }
+
           // Show visual hint if a fired pulse dissipated/missed without charging any thermopile
           const hitAnyTp = this.thermopiles.some((tp) => tp.hitFlash > 0.9 || tp.rejectFlash > 0.9);
           if (!hitAnyTp) {
@@ -6551,6 +6712,22 @@ class EnvironmentScene {
       this.worldHints[i].life -= dt;
       if (this.worldHints[i].life <= 0) {
         this.worldHints.splice(i, 1);
+      }
+    }
+
+    // Smooth animated HUD energy bar & score popup decay
+    const targetPct = this.getEnergyStatus().energyPercent;
+    this.displayTotalEnergyPct += (targetPct - this.displayTotalEnergyPct) * Math.min(1, dt * 6.5);
+    if (this.hudScoreFlash > 0) {
+      this.hudScoreFlash = Math.max(0, this.hudScoreFlash - dt * 1.8);
+    }
+    if (this.energyGainFlash > 0) {
+      this.energyGainFlash = Math.max(0, this.energyGainFlash - dt * 1.6);
+    }
+    for (let i = this.scorePopups.length - 1; i >= 0; i -= 1) {
+      this.scorePopups[i].life -= dt;
+      if (this.scorePopups[i].life <= 0) {
+        this.scorePopups.splice(i, 1);
       }
     }
 
@@ -7212,115 +7389,408 @@ class Renderer {
     ctx.restore();
   }
 
-  /** Draws minimal foundational HUD elements including individual Thermopile charge values. */
+  /**
+   * Draws a readable, non-overlapping Heads-Up Display inside the top ceiling truss (y: 8..102)
+   * and bottom floor concrete apron (y: 656..704), leaving all gameplay decks & puzzles clear.
+   */
   _drawHUD(ctx, state) {
     if (state.mode === GAME_STATES.TITLE) {
       return;
     }
 
     const C = CONFIG.COLORS;
+    const t = state.elapsedTime;
+    const levelInfo = LEVELS[state.currentLevel - 1] || LEVELS[0];
     const energy = this.scene.getEnergyStatus();
+    const phaseInfo = this.scene.getCurrentPhaseInfo();
+    const door = this.scene.auxiliaryDoors[0];
+    const allDoorsOpen = energy.totalDoors > 0 && energy.openDoors === energy.totalDoors;
+    const isLevelClearedPreviously = state.completedLevels.has(state.currentLevel);
+
     ctx.save();
-    ctx.fillStyle = C.hudBg;
-    ctx.strokeStyle = C.hudBorder;
-    ctx.lineWidth = 1.5;
 
-    const panelWidth = this.scene.thermopiles.length >= 3 ? 470 : 442;
-    const panelHeight = 84;
-    ctx.fillRect(36, 20, panelWidth, panelHeight);
-    ctx.strokeRect(36, 20, panelWidth, panelHeight);
+    // Helper for rounded industrial HUD card frame
+    const drawCard = (x, y, w, h, borderColor = C.hudBorder) => {
+      ctx.fillStyle = "rgba(15, 12, 11, 0.9)";
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      // Top bevel highlight
+      ctx.fillStyle = "rgba(255, 226, 138, 0.08)";
+      ctx.fillRect(x + 1, y + 1, w - 2, 3);
+    };
 
+    // =========================================================================
+    // MODULE 1 (LEFT, x: 34..338, y: 8..102): LEVEL, LIVES & COMPLETION STATUS
+    // =========================================================================
+    drawCard(34, 8, 304, 94);
+
+    // Current Level badge & name
     ctx.fillStyle = C.grainBright;
-    ctx.font = "700 15px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText(`LVL ${state.currentLevel}  •  ${state.currentSector}`, 52, 44);
+    ctx.font = "800 13.5px 'Segoe UI', system-ui, sans-serif";
+    const lvlStr = `LVL 0${state.currentLevel}/${LEVELS.length} • ${levelInfo.name}`;
+    ctx.fillText(lvlStr, 46, 27);
 
-    ctx.fillStyle = C.textPrimary;
-    ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
-    const hazardTxt =
-      this.scene.hoppers.length > 0 ? `   |   Hits: ${this.scene.hazardHitCount}` : "";
-    ctx.fillText(
-      `Embers: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays: ${energy.chargedArrays}/${energy.totalArrays}   |   Doors Open: ${energy.openDoors}/${energy.totalDoors}${hazardTxt}`,
-      52,
-      66
+    // Clear 7-sector progress pips + difficulty tag
+    for (let i = 1; i <= LEVELS.length; i += 1) {
+      const px = 46 + (i - 1) * 16;
+      const py = 35;
+      const done = state.completedLevels.has(i);
+      const curr = i === state.currentLevel;
+      const locked = i > state.unlockedLevel;
+      ctx.fillStyle = done
+        ? "#6fd47a"
+        : curr
+          ? C.energyBright
+          : locked
+            ? "#241d1a"
+            : "#54473d";
+      ctx.fillRect(px, py, 12, 8);
+      ctx.strokeStyle = curr ? "#ffe39c" : C.metalOutline;
+      ctx.lineWidth = curr ? 1.4 : 1;
+      ctx.strokeRect(px, py, 12, 8);
+    }
+
+    ctx.fillStyle = C.textMuted;
+    ctx.font = "700 10.5px Consolas, monospace";
+    ctx.fillText(levelInfo.difficulty.toUpperCase(), 166, 43);
+
+    // Player Lives (3 stylized core-heart indicators)
+    const maxLives = state.player.maxLives || 3;
+    const lives = Math.max(0, state.player.lives ?? maxLives);
+    const lowLifePulse = lives === 1 ? 0.5 + 0.5 * Math.sin(t * 9) : 0;
+    const lifeFlash = Math.max(state.player.lifeLossFlash || 0, lowLifePulse);
+
+    ctx.fillStyle = lifeFlash > 0.2 ? "#ff9885" : C.textPrimary;
+    ctx.font = "700 11px Consolas, monospace";
+    ctx.fillText("LIVES:", 46, 70);
+
+    for (let i = 0; i < maxLives; i += 1) {
+      const lx = 97 + i * 20;
+      const ly = 65;
+      const alive = i < lives;
+      ctx.fillStyle = alive
+        ? (lives === 1 && lifeFlash > 0.3 ? "#ff4d3b" : "#ef6042")
+        : "#2a201d";
+      ctx.strokeStyle = alive ? "#ffd194" : "#55423a";
+      ctx.lineWidth = 1.4;
+      // Heart/shield glyph
+      ctx.beginPath();
+      ctx.moveTo(lx, ly + 5);
+      ctx.lineTo(lx - 6.5, ly - 1.5);
+      ctx.arc(lx - 3.2, ly - 3.5, 3.6, Math.PI, 0, false);
+      ctx.arc(lx + 3.2, ly - 3.5, 3.6, Math.PI, 0, false);
+      ctx.lineTo(lx + 6.5, ly - 1.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Level Completion Status Pill
+    const statusX = 46;
+    const statusY = 78;
+    const statusW = 280;
+    const statusH = 18;
+    const openPulse = allDoorsOpen ? 0.65 + 0.35 * Math.sin(t * 6) : 0;
+    ctx.fillStyle = allDoorsOpen
+      ? `rgba(42, 128, 58, ${0.72 + openPulse * 0.25})`
+      : isLevelClearedPreviously
+        ? "rgba(88, 66, 28, 0.72)"
+        : "rgba(38, 28, 23, 0.85)";
+    ctx.strokeStyle = allDoorsOpen ? "#9af2a5" : isLevelClearedPreviously ? C.grainBright : C.metalHighlight;
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(statusX, statusY, statusW, statusH);
+    ctx.strokeRect(statusX, statusY, statusW, statusH);
+
+    ctx.fillStyle = allDoorsOpen ? "#e6ffea" : C.textPrimary;
+    ctx.font = "700 10.5px Consolas, monospace";
+    const statusLabel = allDoorsOpen
+      ? `STATUS: UNLOCKED ✓ ENTER ${door ? door.label : "EXIT"}`
+      : `STATUS: LOCKED • ARRAYS ${energy.chargedArrays}/${energy.totalArrays}${isLevelClearedPreviously ? " (★ CLEARED)" : ""}`;
+    ctx.fillText(statusLabel, statusX + 8, statusY + 12.5);
+
+    // =========================================================================
+    // MODULE 2 (CENTER-LEFT, x: 348..710, y: 8..102): ENERGY & THERMOPILES
+    // =========================================================================
+    const gainGlow = this.scene.energyGainFlash || 0;
+    drawCard(
+      348,
+      8,
+      362,
+      94,
+      gainGlow > 0.1 ? `rgba(255, 227, 156, ${0.5 + gainGlow * 0.5})` : C.hudBorder
     );
 
-    // Individual thermopile charging meters with completed / incomplete visual badges
+    ctx.fillStyle = C.textPrimary;
+    ctx.font = "800 11.5px Consolas, monospace";
+    ctx.fillText("ENERGY COLLECTED", 362, 24);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = energy.energyPercent >= 100
+      ? "#8ef09a"
+      : gainGlow > 0.1
+        ? C.energyHot
+        : C.grainBright;
+    ctx.fillText(`${energy.energyPercent}%  •  ${energy.energyCollected}/${energy.maxEnergy} kJ`, 696, 24);
+    ctx.textAlign = "left";
+
+    // Animated Total Energy Progress Bar (width: 334, height: 15)
+    const eBarX = 362;
+    const eBarY = 30;
+    const eBarW = 334;
+    const eBarH = 15;
+    const dispPct = Math.max(0, Math.min(100, this.scene.displayTotalEnergyPct || 0));
+    const fillW = Math.max(0, (eBarW - 2) * (dispPct / 100));
+
+    ctx.fillStyle = "#1f1815";
+    ctx.fillRect(eBarX, eBarY, eBarW, eBarH);
+
+    if (fillW > 0) {
+      const grad = ctx.createLinearGradient(eBarX, 0, eBarX + eBarW, 0);
+      if (energy.energyPercent >= 100) {
+        grad.addColorStop(0, "#3b9c4a");
+        grad.addColorStop(1, "#8bf598");
+      } else {
+        grad.addColorStop(0, C.energyCore);
+        grad.addColorStop(0.65, C.energyBright);
+        grad.addColorStop(1, C.energyHot);
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(eBarX + 1, eBarY + 1, fillW, eBarH - 2);
+
+      // Animated scrolling shimmer wave across filled bar
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(eBarX + 1, eBarY + 1, fillW, eBarH - 2);
+      ctx.clip();
+      ctx.fillStyle = `rgba(255, 250, 224, ${0.18 + gainGlow * 0.35})`;
+      const offset = (t * 64) % 24;
+      for (let sx = eBarX - 24 + offset; sx < eBarX + fillW + 24; sx += 24) {
+        ctx.beginPath();
+        ctx.moveTo(sx, eBarY + eBarH);
+        ctx.lineTo(sx + 8, eBarY);
+        ctx.lineTo(sx + 16, eBarY);
+        ctx.lineTo(sx + 8, eBarY + eBarH);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.strokeStyle = energy.energyPercent >= 100 ? "#9cf5a6" : C.grainBright;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(eBarX, eBarY, eBarW, eBarH);
+
+    // Individual Thermopile Animated Meters + Activation Indicators
+    const tpCount = Math.max(1, this.scene.thermopiles.length);
+    const tpGap = 8;
+    const tpW = Math.floor((334 - (tpCount - 1) * tpGap) / tpCount);
     this.scene.thermopiles.forEach((tp, idx) => {
-      const px = 52 + idx * 136;
-      const py = 77;
+      const px = 362 + idx * (tpW + tpGap);
+      const py = 53;
       const isComplete = tp.state === THERMOPILE_STATES.FULLY_CHARGED;
       const isCharging = tp.state === THERMOPILE_STATES.CHARGING;
+      const isLockedSeq = tp.sequenceLocked && tp.prerequisiteIndex !== null;
 
-      ctx.fillStyle = "#261f1b";
-      ctx.fillRect(px, py, 126, 16);
+      // Slot background
       ctx.fillStyle = isComplete
-        ? "#72c97a"
+        ? "rgba(38, 86, 44, 0.45)"
         : isCharging
-          ? C.energyBright
-          : "#59483b";
-      ctx.fillRect(px + 1, py + 1, Math.max(0, 124 * (tp.displayCharge / 100)), 14);
-      ctx.strokeStyle = isComplete ? "#a8f0ae" : isCharging ? C.grainBright : C.metalOutline;
-      ctx.lineWidth = isComplete ? 1.5 : 1;
-      ctx.strokeRect(px, py, 126, 16);
+          ? "rgba(86, 48, 22, 0.45)"
+          : "rgba(26, 21, 18, 0.72)";
+      ctx.fillRect(px, py, tpW, 41);
+      ctx.strokeStyle = isComplete ? "#8df29b" : isCharging ? C.energyBright : "#4a3d33";
+      ctx.lineWidth = isComplete || isCharging ? 1.4 : 1;
+      ctx.strokeRect(px, py, tpW, 41);
 
-      ctx.fillStyle = isComplete || tp.chargePercent >= 50 ? "#120d0a" : C.textPrimary;
-      ctx.font = "700 10px Consolas, monospace";
-      const labelTxt = tp.sequenceLocked && tp.prerequisiteIndex !== null
-        ? `TP-${idx + 1}: 🔒TP-${tp.prerequisiteIndex + 1}`
-        : `TP-${idx + 1}: ${tp.chargePercent}% ${isComplete ? "✓" : "○"}`;
-      ctx.fillText(labelTxt, px + 6, py + 12);
+      // Percentage label & Activation State Indicator LED + Tag
+      ctx.fillStyle = isComplete ? "#c9ffd0" : C.textPrimary;
+      ctx.font = "700 10.5px Consolas, monospace";
+      const pctText = isLockedSeq
+        ? `TP-${idx + 1}: 🔒${tp.prerequisiteIndex + 1}`
+        : `TP-${idx + 1}: ${tp.chargePercent}%`;
+      ctx.fillText(pctText, px + 6, py + 14);
 
-      // Right-hand status indicator dot (green complete vs red-orange incomplete)
-      ctx.fillStyle = isComplete ? "#235c2a" : isCharging ? C.energyHot : "#e05d44";
+      const ledPulse = isCharging ? 0.55 + 0.45 * Math.sin(t * 8 + idx) : 1;
+      const stateTag = isLockedSeq ? "WAIT" : isComplete ? "ON ✓" : isCharging ? "CHG⚡" : "IDLE";
+      ctx.fillStyle = isComplete
+        ? "#8ef29c"
+        : isCharging
+          ? `rgba(255, 198, 92, ${ledPulse})`
+          : isLockedSeq
+            ? "#d4982c"
+            : "#9c8b7c";
+      ctx.textAlign = "right";
+      ctx.font = "800 9.5px Consolas, monospace";
+      ctx.fillText(stateTag, px + tpW - 14, py + 13.5);
+      ctx.textAlign = "left";
+
+      // Indicator LED dot
+      ctx.fillStyle = isComplete
+        ? "#5cf06e"
+        : isCharging
+          ? `rgba(255, 152, 42, ${ledPulse})`
+          : isLockedSeq
+            ? "#d4982c"
+            : "#6b5a4d";
       ctx.beginPath();
-      ctx.arc(px + 117, py + 8, 3.2, 0, Math.PI * 2);
+      ctx.arc(px + tpW - 7.5, py + 10.5, 3.3, 0, Math.PI * 2);
       ctx.fill();
+
+      // Animated individual Thermopile bar
+      const barX = px + 5;
+      const barY = py + 22;
+      const barW = tpW - 10;
+      const barH = 12;
+      ctx.fillStyle = "#191311";
+      ctx.fillRect(barX, barY, barW, barH);
+      const tFill = Math.max(0, (barW - 2) * (tp.displayCharge / 100));
+      if (tFill > 0) {
+        ctx.fillStyle = isComplete ? "#66d174" : C.energyBright;
+        ctx.fillRect(barX + 1, barY + 1, tFill, barH - 2);
+        if (isCharging || isComplete) {
+          ctx.fillStyle = "rgba(255, 245, 200, 0.28)";
+          const shineX = barX + 1 + (((t * 48) % Math.max(12, tFill + 10)) % Math.max(2, tFill));
+          ctx.fillRect(shineX, barY + 1, Math.min(8, barX + 1 + tFill - shineX), barH - 2);
+        }
+      }
+      ctx.strokeStyle = isComplete ? "#a8f0ae" : C.metalOutline;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(barX, barY, barW, barH);
     });
 
-    // Short guided tutorial instruction bar along the bottom floor apron (Level 1)
-    const banner = this.scene.getTutorialBanner();
-    if (banner && state.mode === GAME_STATES.PLAYING) {
-      const bw = 920;
-      const bh = 42;
-      const bx = (CONFIG.LOGICAL_WIDTH - bw) * 0.5;
-      const by = 660;
-      DrawUtils.outlinedRect(ctx, bx, by, bw, bh, "rgba(18, 14, 12, 0.92)", C.grainBright, 1.5);
+    // =========================================================================
+    // MODULE 3 (CENTER-RIGHT, x: 720..986, y: 8..102): SCORE, UPDATES & PHASE
+    // =========================================================================
+    const scoreGlow = this.scene.hudScoreFlash || 0;
+    drawCard(
+      720,
+      8,
+      266,
+      94,
+      scoreGlow > 0.1 ? `rgba(255, 224, 130, ${0.5 + scoreGlow * 0.5})` : C.hudBorder
+    );
+
+    ctx.fillStyle = C.textMuted;
+    ctx.font = "800 10.5px Consolas, monospace";
+    ctx.fillText("PLAYER SCORE", 732, 23);
+
+    const runScore = this.scene.levelScore || 0;
+    ctx.fillStyle = scoreGlow > 0.1 ? C.energyHot : "#ffe28a";
+    ctx.font = "800 18px Consolas, monospace";
+    const shownScore = Math.round(state.displayScore ?? (state.totalScore + runScore));
+    ctx.fillText(`${shownScore.toLocaleString()}`, 732, 43);
+
+    // Live run delta & Star/Time forecast
+    ctx.textAlign = "right";
+    ctx.fillStyle = runScore > 0 ? "#8ef29c" : C.textMuted;
+    ctx.font = "700 11px Consolas, monospace";
+    ctx.fillText(`RUN +${runScore}`, 974, 23);
+
+    const mins = String(Math.floor(state.sessionTime / 60)).padStart(2, "0");
+    const secs = String(Math.floor(state.sessionTime % 60)).padStart(2, "0");
+    const estStars = this._estimateLiveStars(state);
+    const starText = "★".repeat(estStars) + "☆".repeat(3 - estStars);
+    ctx.fillStyle = C.grainBright;
+    ctx.fillText(`${starText}  ${mins}:${secs}`, 974, 42);
+    ctx.textAlign = "left";
+
+    // Active Gameplay Phase box inside Score Card
+    ctx.fillStyle = "rgba(32, 25, 21, 0.85)";
+    ctx.fillRect(732, 52, 242, 41);
+    ctx.strokeStyle = "#4d3e32";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(732, 52, 242, 41);
+
+    ctx.fillStyle = C.energyBright;
+    ctx.font = "800 10px Consolas, monospace";
+    ctx.fillText(`PHASE ${phaseInfo.phaseNumber}/${phaseInfo.totalPhases}`, 740, 67);
+
+    ctx.fillStyle = C.textPrimary;
+    ctx.font = "700 11.5px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(phaseInfo.phaseTitle, 740, 85);
+
+    // Animated floating Score Update popups directly beneath Card 3 (never covers gameplay)
+    this.scene.scorePopups.forEach((p, idx) => {
+      const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      const py = 109 + idx * 17 - (1 - alpha) * 6;
+      ctx.fillStyle = `rgba(18, 14, 12, ${alpha * 0.88})`;
+      ctx.fillRect(732, py - 11, 188, 15);
+      ctx.fillStyle = `rgba(142, 242, 156, ${alpha})`;
+      ctx.font = "800 10.5px Consolas, monospace";
+      ctx.fillText(p.text, 738, py);
+    });
+
+    // =========================================================================
+    // MODULE 4 (RIGHT, x: 996..1246, y: 8..102): PAUSE & RESTART CONTROLS HOUSING
+    // =========================================================================
+    drawCard(996, 8, 250, 94);
+    // HTML #btn-hud-restart & #btn-hud-pause sit crisply inside y: 14..52 of this housing.
+    ctx.fillStyle = C.textMuted;
+    ctx.font = "700 10px Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("[E] Ember • [Tab] Bumper • [Q/E] Tilt", 1121, 74);
+    ctx.fillText("[P] Pause  •  [R] Restart Level", 1121, 90);
+    ctx.textAlign = "left";
+
+    // =========================================================================
+    // BOTTOM PHASE & OBJECTIVE STRIP (y: 656..704 inside bottom floor concrete)
+    // =========================================================================
+    if (phaseInfo && state.mode === GAME_STATES.PLAYING) {
+      const bw = state.showDebug ? 820 : 940;
+      const bh = 44;
+      const bx = state.showDebug ? 36 : (CONFIG.LOGICAL_WIDTH - bw) * 0.5;
+      const by = 656;
+      DrawUtils.outlinedRect(ctx, bx, by, bw, bh, "rgba(18, 14, 12, 0.94)", C.grainBright, 1.5);
+
+      // Subtle phase progress bar along bottom edge of banner
+      const phaseProg = Math.max(0.05, Math.min(1, phaseInfo.phaseNumber / phaseInfo.totalPhases));
+      ctx.fillStyle = "rgba(255, 157, 59, 0.25)";
+      ctx.fillRect(bx + 2, by + bh - 4, bw - 4, 2);
+      ctx.fillStyle = C.energyBright;
+      ctx.fillRect(bx + 2, by + bh - 4, (bw - 4) * phaseProg, 2);
 
       ctx.fillStyle = C.energyBright;
       ctx.font = "800 11px Consolas, monospace";
       ctx.textAlign = "center";
-      ctx.fillText(banner.tag, CONFIG.LOGICAL_WIDTH * 0.5, by + 16);
+      ctx.fillText(phaseInfo.tag, bx + bw * 0.5, by + 16);
 
       ctx.fillStyle = C.textPrimary;
-      ctx.font = "600 13px 'Segoe UI', system-ui, sans-serif";
-      ctx.fillText(banner.text, CONFIG.LOGICAL_WIDTH * 0.5, by + 34);
+      ctx.font = "600 12.5px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillText(phaseInfo.text, bx + bw * 0.5, by + 34);
     }
 
     ctx.restore();
   }
 
-  /** Draws diagnostic telemetry in the top-right corner (toggle with Backquote). */
+  /** Estimates live star rating (1..3) based on lives remaining and time. */
+  _estimateLiveStars(state) {
+    const lives = state.player ? state.player.lives : 3;
+    const hits = this.scene ? this.scene.hazardHitCount : 0;
+    if (lives >= 3 && hits === 0 && (state.sessionTime || 0) <= 110) return 3;
+    if (lives >= 2) return 2;
+    return 1;
+  }
+
+  /** Draws diagnostic telemetry cleanly in the bottom-right foundation apron (toggle with Backquote). */
   _drawDebugInfo(ctx, state) {
     ctx.save();
     ctx.textAlign = "right";
-    ctx.font = "12px Consolas, 'Courier New', monospace";
+    ctx.font = "11px Consolas, 'Courier New', monospace";
     ctx.fillStyle = CONFIG.COLORS.textMuted;
 
     const surfaceLabel = state.player.currentSurface
-      ? `${state.player.currentSurface.label}${state.player.edgeState.nearLeftEdge ? " [L-EDGE]" : ""}${state.player.edgeState.nearRightEdge ? " [R-EDGE]" : ""}`
+      ? `${state.player.currentSurface.label}${state.player.edgeState.nearLeftEdge ? " [L]" : ""}${state.player.edgeState.nearRightEdge ? " [R]" : ""}`
       : "AIRBORNE";
 
     const lines = [
-      `STATE: ${state.mode.toUpperCase()}`,
-      `PLAYER: (${Math.round(state.player.x)}, ${Math.round(state.player.y)}) [${state.player.animState.toUpperCase()}]`,
-      `SURFACE: ${surfaceLabel}`,
-      `FPS: ${state.fps}`,
-      `CANVAS: ${this.displayWidth}x${this.displayHeight} (DPR ${this.dpr.toFixed(2)})`,
-      `LOGICAL: ${CONFIG.LOGICAL_WIDTH}x${CONFIG.LOGICAL_HEIGHT}`,
+      `${state.mode.toUpperCase()} | FPS ${state.fps} | DPR ${this.dpr.toFixed(1)}`,
+      `POS (${Math.round(state.player.x)}, ${Math.round(state.player.y)}) [${state.player.animState.toUpperCase()}]`,
+      `SURF ${surfaceLabel}`,
     ];
 
     lines.forEach((line, index) => {
-      ctx.fillText(line, CONFIG.LOGICAL_WIDTH - 38, 34 + index * 18);
+      ctx.fillText(line, CONFIG.LOGICAL_WIDTH - 36, 666 + index * 14);
     });
     ctx.restore();
   }
@@ -7351,6 +7821,7 @@ class MenuController {
       settings: document.getElementById("screen-settings"),
       credits: document.getElementById("screen-credits"),
       pause: document.getElementById("screen-pause"),
+      gameover: document.getElementById("screen-gameover"),
       complete: document.getElementById("screen-complete"),
     };
 
@@ -7358,12 +7829,15 @@ class MenuController {
     this.unlockedBadge = document.getElementById("levels-unlocked-badge");
     this.menuProgressTag = document.getElementById("menu-progress-tag");
     this.hudPauseBtn = document.getElementById("btn-hud-pause");
+    this.hudRestartBtn = document.getElementById("btn-hud-restart");
 
     this.pauseLevelLabel = document.getElementById("pause-level-label");
+    this.gameoverSummary = document.getElementById("gameover-summary");
     this.completeSummary = document.getElementById("complete-summary");
     this.completeEyebrow = document.getElementById("complete-eyebrow");
     this.completeTitle = document.getElementById("complete-title");
     this.completeCard = document.getElementById("complete-card");
+    this.completeRewards = document.getElementById("complete-rewards");
     this.completeStats = document.getElementById("complete-stats");
     this.completeUnlockNote = document.getElementById("complete-unlock-note");
     this.btnNextLevel = document.getElementById("btn-next-level");
@@ -7413,15 +7887,46 @@ class MenuController {
     });
 
     // Hover sound feedback across menu buttons
-    document.querySelectorAll(".menu-btn, .hud-pause-btn").forEach((btn) => {
+    document.querySelectorAll(".menu-btn, .hud-action-btn").forEach((btn) => {
       btn.addEventListener("mouseenter", () => this.audio.playHover());
     });
 
-    // In-game quick pause button
-    this.hudPauseBtn.addEventListener("click", () => {
-      this.audio.playClick();
-      this.game.togglePause();
-    });
+    // In-game quick HUD Pause & Restart buttons
+    if (this.hudPauseBtn) {
+      this.hudPauseBtn.addEventListener("click", () => {
+        this.audio.playClick();
+        this.game.togglePause();
+      });
+    }
+    if (this.hudRestartBtn) {
+      this.hudRestartBtn.addEventListener("click", () => {
+        this.audio.playStart();
+        this.game.restartCurrentLevel();
+      });
+    }
+
+    // Out-of-lives modal actions
+    const btnRetryLevel = document.getElementById("btn-retry-level");
+    if (btnRetryLevel) {
+      btnRetryLevel.addEventListener("click", () => {
+        this.audio.playStart();
+        this.game.restartCurrentLevel();
+      });
+    }
+    const btnGameoverLevels = document.getElementById("btn-gameover-levels");
+    if (btnGameoverLevels) {
+      btnGameoverLevels.addEventListener("click", () => {
+        this.audio.playClick();
+        this.game.returnToMenu("levels");
+      });
+    }
+    const btnGameoverMenu = document.getElementById("btn-gameover-menu");
+    if (btnGameoverMenu) {
+      btnGameoverMenu.addEventListener("click", () => {
+        this.audio.playClick();
+        this.game.returnToMenu("main");
+      });
+    }
 
     // Pause screen actions
     document.getElementById("btn-resume").addEventListener("click", () => {
@@ -7547,6 +8052,10 @@ class MenuController {
         footerText = "Enter Sector →";
       }
 
+      const bestScore = state.levelScores[level.number] || 0;
+      const stars = state.levelStars[level.number] || 0;
+      const starStr = stars > 0 ? "★".repeat(stars) + "☆".repeat(3 - stars) : "";
+
       card.innerHTML = `
         <div>
           <div class="level-card-top">
@@ -7555,6 +8064,7 @@ class MenuController {
           </div>
           <h3 class="level-name">${level.name}</h3>
           <p class="level-desc">${level.description}</p>
+          ${isCompleted ? `<div class="level-card-meta"><span>${starStr} • Best: ${bestScore.toLocaleString()} pts</span><span>${level.rewardBadge || ""}</span></div>` : ""}
         </div>
         <span class="level-cta">${footerText}</span>
       `;
@@ -7599,7 +8109,12 @@ class MenuController {
     });
 
     this.uiLayer.classList.remove("is-subscreen", "is-playing");
-    this.hudPauseBtn.hidden = state.mode !== GAME_STATES.PLAYING;
+    if (this.hudPauseBtn) {
+      this.hudPauseBtn.hidden = state.mode !== GAME_STATES.PLAYING;
+    }
+    if (this.hudRestartBtn) {
+      this.hudRestartBtn.hidden = state.mode !== GAME_STATES.PLAYING;
+    }
 
     if (state.mode === GAME_STATES.TITLE) {
       const target = this.screens[state.menuScreen] || this.screens.main;
@@ -7624,10 +8139,21 @@ class MenuController {
       return;
     }
 
+    if (state.mode === GAME_STATES.GAME_OVER && this.screens.gameover) {
+      this.uiLayer.classList.add("is-subscreen");
+      const info = LEVELS[state.currentLevel - 1] || LEVELS[0];
+      if (this.gameoverSummary) {
+        this.gameoverSummary.textContent = `Level ${info.number}: ${info.name} — Out of protective lives (0 / 3). Retry sector?`;
+      }
+      this.screens.gameover.hidden = false;
+      return;
+    }
+
     if (state.mode === GAME_STATES.LEVEL_COMPLETE) {
       this.uiLayer.classList.add("is-subscreen");
       const info = LEVELS[state.currentLevel - 1] || LEVELS[0];
       const isFinalVictory = state.currentLevel >= LEVELS.length;
+      const rb = state.lastRewardBreakdown;
 
       if (this.completeCard) {
         this.completeCard.classList.toggle("is-grand-victory", isFinalVictory);
@@ -7640,6 +8166,23 @@ class MenuController {
         if (this.completeEyebrow) this.completeEyebrow.textContent = "SECTOR STABILIZED";
         if (this.completeTitle) this.completeTitle.textContent = "LEVEL COMPLETE";
         this.completeSummary.textContent = `Level ${info.number}: ${info.name} Cleared!`;
+      }
+      if (this.completeRewards && rb) {
+        this.completeRewards.hidden = false;
+        const starsDisplay = "★".repeat(rb.stars) + "☆".repeat(3 - rb.stars);
+        this.completeRewards.innerHTML = `
+          <div class="reward-rank-row">
+            <span>RANK: ${starsDisplay}</span>
+            <span>LEVEL EARNED: +${rb.totalEarned.toLocaleString()} PTS</span>
+          </div>
+          <div class="reward-grid">
+            <span>Sector Clear: +${rb.baseReward}</span>
+            <span>Energy &amp; Rebounds: +${rb.energyBonus}</span>
+            <span>Lives (${rb.livesLeft}/${rb.maxLives}): +${rb.livesBonus}</span>
+            <span>Speed Bonus: +${rb.speedBonus}</span>
+          </div>
+          <div class="reward-badge-line">Reward Unlocked: ${rb.rewardBadge}</div>
+        `;
       }
       if (this.completeStats) {
         this.completeStats.hidden = false;
@@ -7695,6 +8238,12 @@ class Game {
     this.menu.sync();
   }
 
+  /** Restarts the active level cleanly with full lives and reset puzzle state. */
+  restartCurrentLevel() {
+    const lvl = this.state.currentLevel || 1;
+    this.startLevel(lvl);
+  }
+
   /** Toggles between PLAYING and PAUSED states. */
   togglePause() {
     if (this.state.mode === GAME_STATES.PLAYING) {
@@ -7705,25 +8254,47 @@ class Game {
     this.menu.sync();
   }
 
-  /** Completes the current level, awards score, unlocks the next sequential level, and shows summary/victory. */
+  /** Completes the current level, awards score & rewards, unlocks the next sequential level, and shows summary/victory. */
   completeCurrentLevel() {
     const completed = this.state.currentLevel;
+    const levelInfo = LEVELS[completed - 1] || LEVELS[0];
     const totalChargePct = this.scene.thermopiles.reduce((sum, tp) => sum + tp.chargeValue, 0);
+    const baseReward = completed * 1000;
     const speedBonus = Math.max(100, Math.round(1200 - this.state.sessionTime * 8));
-    const chargeBonus = Math.round(totalChargePct * 4);
-    const hazardBonus = Math.max(0, 600 - this.scene.hazardHitCount * 150);
-    const earnedScore = completed * 1000 + speedBonus + chargeBonus + hazardBonus;
+    const energyBonus = (this.scene.levelScore || 0) + Math.round(totalChargePct * 2);
+    const maxLives = this.state.player.maxLives || 3;
+    const livesLeft = Math.max(0, this.state.player.lives ?? maxLives);
+    const livesBonus = livesLeft * 250;
+    const earnedScore = baseReward + speedBonus + energyBonus + livesBonus;
+    const stars = livesLeft >= 3 && this.scene.hazardHitCount === 0 && this.state.sessionTime <= 110
+      ? 3
+      : livesLeft >= 2
+        ? 2
+        : 1;
+    const rewardBadge = levelInfo.rewardBadge || `Sector ${completed} Seal`;
 
-    const newlyUnlocked = this.state.completeLevel(completed, earnedScore);
+    this.state.lastRewardBreakdown = {
+      baseReward,
+      speedBonus,
+      energyBonus,
+      livesLeft,
+      maxLives,
+      livesBonus,
+      totalEarned: earnedScore,
+      stars,
+      rewardBadge,
+    };
+
+    const newlyUnlocked = this.state.completeLevel(completed, earnedScore, stars, rewardBadge);
 
     if (newlyUnlocked) {
-      this.state.lastUnlockMessage = `+${earnedScore} pts • Level ${newlyUnlocked} (${LEVELS[newlyUnlocked - 1].name}) Unlocked!`;
+      this.state.lastUnlockMessage = `+${earnedScore.toLocaleString()} pts • Level ${newlyUnlocked} (${LEVELS[newlyUnlocked - 1].name}) Unlocked & Saved!`;
       this.audio.playUnlock();
     } else if (completed >= LEVELS.length) {
-      this.state.lastUnlockMessage = `Harvest Mastery Achieved (+${earnedScore} pts)! All ${this.state.completedLevels.size}/${LEVELS.length} granary levels conquered — the harvest power core shines forever!`;
+      this.state.lastUnlockMessage = `Harvest Mastery Achieved (+${earnedScore.toLocaleString()} pts)! All ${this.state.completedLevels.size}/${LEVELS.length} granary levels conquered — the harvest power core shines forever!`;
       this.audio.playUnlock();
     } else {
-      this.state.lastUnlockMessage = `Sector ${completed} Re-stabilized (+${earnedScore} pts).`;
+      this.state.lastUnlockMessage = `Sector ${completed} Re-stabilized (+${earnedScore.toLocaleString()} pts).`;
       this.audio.playStart();
     }
 
@@ -7824,6 +8395,15 @@ class Game {
       return;
     }
 
+    if (this.state.mode === GAME_STATES.GAME_OVER) {
+      if (this.input.wasPressed("KeyR") || this.input.wasPressed("Enter")) {
+        this.restartCurrentLevel();
+      } else if (this.input.wasPressed("Escape")) {
+        this.returnToMenu("main");
+      }
+      return;
+    }
+
     if (this.input.wasPressed("KeyP") || this.input.wasPressed("Escape")) {
       this.togglePause();
       return;
@@ -7836,7 +8416,17 @@ class Game {
       return;
     }
 
+    if (this.input.wasPressed("KeyR")) {
+      this.audio.playStart();
+      this.restartCurrentLevel();
+      return;
+    }
+
     this.state.sessionTime += dt;
+    this.state.liveScore = this.scene.levelScore || 0;
+    const targetScore = this.state.totalScore + this.state.liveScore;
+    this.state.displayScore += (targetScore - this.state.displayScore) * Math.min(1, dt * 8.5);
+
     this.state.player.update(
       dt,
       this.input,
@@ -7844,6 +8434,12 @@ class Game {
       playBounds,
       this.audio
     );
+
+    if (this.state.player.lives <= 0) {
+      this.state.mode = GAME_STATES.GAME_OVER;
+      this.menu.sync();
+      return;
+    }
 
     // Mouse drag & keyboard Q/E bumper-wall rotation + thermopile alignment
     this.scene.handleEnergyControls(dt, this.input, this.state.player, playBounds, this.audio);

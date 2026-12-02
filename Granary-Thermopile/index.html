@@ -177,7 +177,7 @@
                   <label for="setting-telemetry">Debug Telemetry Overlay</label>
                   <span class="setting-desc">Display FPS, state, and canvas scaling metrics</span>
                 </div>
-                <button id="setting-telemetry" class="toggle-btn" type="button" aria-pressed="true">ON</button>
+                <button id="setting-telemetry" class="toggle-btn" type="button" aria-pressed="false">OFF</button>
               </div>
 
               <div class="setting-row setting-row--danger">
@@ -227,10 +227,15 @@
           </div>
         </section>
 
-        <!-- 6. In-Game Quick Pause Trigger -->
-        <button id="btn-hud-pause" class="hud-pause-btn" type="button" hidden>
-          Pause / Menu (P)
-        </button>
+        <!-- 6. In-Game Quick HUD Controls (Pause & Restart inside Top-Right Truss) -->
+        <div id="hud-controls" class="hud-controls" aria-label="In-Game Quick Controls">
+          <button id="btn-hud-restart" class="hud-action-btn hud-action-btn--restart" type="button" hidden title="Restart Level (R)">
+            ↺ Restart (R)
+          </button>
+          <button id="btn-hud-pause" class="hud-action-btn hud-pause-btn" type="button" hidden title="Pause Game (P)">
+            ❚❚ Pause (P)
+          </button>
+        </div>
 
         <!-- 7. Pause Overlay -->
         <section id="screen-pause" class="menu-screen sub-screen" aria-label="Paused" hidden>
@@ -249,12 +254,28 @@
           </div>
         </section>
 
+        <!-- 7b. Out-of-Lives / Sector Failed Overlay -->
+        <section id="screen-gameover" class="menu-screen sub-screen" aria-label="Sector Halted" hidden>
+          <div class="panel-card panel-card--narrow panel-card--danger">
+            <span class="panel-eyebrow">HAZARD SHUTDOWN</span>
+            <h2 class="panel-title">OUT OF LIVES</h2>
+            <p id="gameover-summary" class="pause-subtitle">The clogged auger hoppers depleted your protective cells.</p>
+
+            <div class="modal-actions">
+              <button id="btn-retry-level" class="menu-btn menu-btn--primary" type="button">Retry Level (3 Lives)</button>
+              <button id="btn-gameover-levels" class="menu-btn" type="button">Level Selection</button>
+              <button id="btn-gameover-menu" class="menu-btn" type="button">Main Menu</button>
+            </div>
+          </div>
+        </section>
+
         <!-- 8. Level Complete / Victory Overlay -->
         <section id="screen-complete" class="menu-screen sub-screen" aria-label="Level Complete" hidden>
           <div id="complete-card" class="panel-card panel-card--narrow">
             <span id="complete-eyebrow" class="panel-eyebrow">SECTOR STABILIZED</span>
             <h2 id="complete-title" class="panel-title">LEVEL COMPLETE</h2>
             <p id="complete-summary" class="pause-subtitle">Level 1 Cleared!</p>
+            <div id="complete-rewards" class="complete-rewards" hidden></div>
             <p id="complete-stats" class="victory-stats" hidden>Total Score: 0 • Completed Levels: 1 / 7</p>
             <p id="complete-unlock-note" class="unlock-banner">Level 2 Unlocked!</p>
 
