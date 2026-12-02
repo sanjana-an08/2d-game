@@ -30,11 +30,14 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
   - `Play Game` launches **Level 1** (`Outer Silo Intake`).
   - **Level Selection** displays 7 distinct sector cards with clear `LOCKED`, `UNLOCKED`, and `CLEARED` states.
   - Only Level 1 starts unlocked; completing each level unlocks the next sequential level (persisted in `localStorage`).
-- **Settings & Audio**: Adjustable master volume, UI sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
+- **Player Character (`Player`)**: 2D industrial explorer wearing a safety helmet with headlamp, denim coveralls over a work shirt, steel-toed boots, and a utility backpack; features smooth horizontal acceleration/deceleration, gravity, responsive jumping (coyote time & jump buffering), terraced platform collision, screen boundary clamping, and idle/walk/jump/land animations.
+- **Settings & Audio**: Adjustable master volume, UI/movement sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
 
 ## Controls
 
-- `W` `A` `S` `D` or `Arrow Keys`: Move Explorer
+- `A` `D` or `Left` `Right` Arrows: Move Left / Right
+- `W` / `Up` Arrow / `Space`: Jump
+- `S` / `Down` Arrow: Drop Through Terraced Platform
 - `E` (near the central Thermopile Core): Stabilize Core & Complete Level
 - `P` or `Esc`: Pause / Return to Menu
 - `` ` `` (Backquote): Toggle Debug Telemetry Overlay

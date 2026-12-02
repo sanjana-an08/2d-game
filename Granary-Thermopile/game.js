@@ -1,17 +1,18 @@
 /**
- * Granary Thermopile - Industrial Grain Elevator Environment & Menu System
+ * Granary Thermopile - Industrial Grain Elevator, Menu & Player Character
  * ============================================================================
  * Core architecture:
  *   1. CONFIG, PALETTE, LEVELS & GAME_STATES : Constants, palette, 7 levels.
- *   2. AudioFeedback                         : Synthesized industrial UI audio.
+ *   2. AudioFeedback                         : Synthesized UI & movement audio.
  *   3. InputManager                          : Keyboard input tracking.
- *   4. GameState                             : State, progress & settings.
- *   5. DrawUtils                             : Cartoon/pixel Canvas helpers.
- *   6. Environment Objects                   : Silos, platforms, chutes, belts.
- *   7. EnvironmentScene                      : Multi-layer grain elevator scene.
- *   8. Renderer                              : HiDPI canvas scaling & HUD.
- *   9. MenuController                        : Main menu & sub-screen router.
- *  10. Game                                  : requestAnimationFrame() loop.
+ *   4. Player                                : Industrial explorer & physics.
+ *   5. GameState                             : State, progress & settings.
+ *   6. DrawUtils                             : Cartoon/pixel Canvas helpers.
+ *   7. Environment Objects                   : Silos, platforms, chutes, belts.
+ *   8. EnvironmentScene                      : Multi-layer grain elevator scene.
+ *   9. Renderer                              : HiDPI canvas scaling & HUD.
+ *  10. MenuController                        : Main menu & sub-screen router.
+ *  11. Game                                  : requestAnimationFrame() loop.
  */
 
 "use strict";
@@ -200,6 +201,14 @@ class AudioFeedback {
     this._playTone(440, 0.16, "triangle", 0.11, 660);
     setTimeout(() => this._playTone(660, 0.22, "sine", 0.1, 880), 95);
   }
+
+  playJump() {
+    this._playTone(210, 0.11, "triangle", 0.065, 390);
+  }
+
+  playLand() {
+    this._playTone(130, 0.07, "sine", 0.055, 78);
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -263,7 +272,512 @@ class InputManager {
 }
 
 /* --------------------------------------------------------------------------
-   3. Game State Initialization
+   4. Reusable Player Character (Industrial Explorer)
+   -------------------------------------------------------------------------- */
+
+/**
+ * Side-view 2D industrial explorer wearing a safety helmet, work clothes,
+ * sturdy boots, and a small utility backpack, with full platformer physics
+ * and idle/walk/jump/land animations.
+ */
+class Player {
+  /**
+   * @param {number} x - Initial horizontal center position.
+   * @param {number} y - Initial foot baseline Y position.
+   */
+  constructor(x = CONFIG.LOGICAL_WIDTH * 0.5, y = 608) {
+    this.width = 28;
+    this.height = 56;
+    this.halfWidth = this.width * 0.5;
+
+    // Physics parameters
+    this.maxSpeed = 285;
+    this.groundAccel = 2200;
+    this.groundFriction = 2600;
+    this.airAccel = 1550;
+    this.airDrag = 600;
+    this.gravity = 1420;
+    this.fallGravityScale = 1.24;
+    this.maxFallSpeed = 840;
+    this.jumpVelocity = -720;
+
+    this.reset(x, y);
+  }
+
+  /** Resets position, velocity, and animation timers. */
+  reset(x = CONFIG.LOGICAL_WIDTH * 0.5, y = 608) {
+    this.x = x;
+    this.y = y;
+    this.vx = 0;
+    this.vy = 0;
+    this.facing = 1;
+    this.onGround = true;
+
+    // Responsive jump helpers (coyote time & jump input buffer)
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.dropThroughTimer = 0;
+
+    // Animation state machine ("idle" | "walk" | "jump" | "land")
+    this.animState = "idle";
+    this.animTime = 0;
+    this.walkPhase = 0;
+    this.landTimer = 0;
+    this.blinkTimer = 2.8;
+    this.scaleX = 1;
+    this.scaleY = 1;
+    this.shadowY = y;
+
+    // Lightweight footstep / jump / landing dust puffs
+    this.dustPuffs = [];
+  }
+
+  get centerY() {
+    return this.y - this.height * 0.5;
+  }
+
+  /**
+   * Updates movement, gravity, platform collisions, screen bounds, and animations.
+   * @param {number} dt
+   * @param {InputManager} input
+   * @param {Array<{x:number,y:number,width:number}>} platforms
+   * @param {{minX:number,maxX:number,minY:number,floorY:number}} bounds
+   * @param {AudioFeedback} [audio]
+   */
+  update(dt, input, platforms, bounds, audio = null) {
+    this.animTime += dt;
+    this._updateDust(dt);
+
+    // Blink countdown
+    this.blinkTimer -= dt;
+    if (this.blinkTimer <= -0.11) {
+      this.blinkTimer = 2.6 + Math.random() * 2.2;
+    }
+
+    // Read horizontal input (A / Left, D / Right)
+    let moveDir = 0;
+    if (input.isDown("KeyA") || input.isDown("ArrowLeft")) moveDir -= 1;
+    if (input.isDown("KeyD") || input.isDown("ArrowRight")) moveDir += 1;
+
+    if (moveDir !== 0) {
+      this.facing = moveDir;
+    }
+
+    // Smooth horizontal acceleration & deceleration
+    const accel = this.onGround ? this.groundAccel : this.airAccel;
+    const decel = this.onGround ? this.groundFriction : this.airDrag;
+
+    if (moveDir !== 0) {
+      this.vx += moveDir * accel * dt;
+      this.vx = Math.max(-this.maxSpeed, Math.min(this.maxSpeed, this.vx));
+    } else if (this.vx !== 0) {
+      const sign = Math.sign(this.vx);
+      const nextVx = this.vx - sign * decel * dt;
+      this.vx = Math.sign(nextVx) !== sign ? 0 : nextVx;
+    }
+
+    // Jump buffering (W / Up Arrow / Spacebar)
+    const jumpPressed =
+      input.wasPressed("KeyW") || input.wasPressed("ArrowUp") || input.wasPressed("Space");
+    const jumpHeld =
+      input.isDown("KeyW") || input.isDown("ArrowUp") || input.isDown("Space");
+
+    if (jumpPressed) {
+      this.jumpBufferTimer = 0.1;
+    } else {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+    }
+
+    if (this.onGround) {
+      this.coyoteTimer = 0.09;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
+    // Optional drop-through on terraced platforms when pressing S / ArrowDown
+    if (this.dropThroughTimer > 0) {
+      this.dropThroughTimer = Math.max(0, this.dropThroughTimer - dt);
+    }
+    const dropPressed = input.wasPressed("KeyS") || input.wasPressed("ArrowDown");
+    if (dropPressed && this.onGround && this.y < bounds.floorY - 2) {
+      this.dropThroughTimer = 0.18;
+      this.onGround = false;
+      this.coyoteTimer = 0;
+      this.y += 4;
+    }
+
+    // Execute buffered jump if grounded or within coyote window
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+      this.vy = this.jumpVelocity;
+      this.onGround = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.landTimer = 0;
+      this.scaleX = 0.84;
+      this.scaleY = 1.18;
+      this._spawnDust(this.x, this.y, 5);
+      if (audio) audio.playJump();
+    }
+
+    // Variable jump height when releasing jump early while ascending
+    if (!jumpHeld && this.vy < -240) {
+      this.vy *= Math.pow(0.25, dt * 8);
+    }
+
+    // Apply gravity
+    const gravScale = this.vy > 0 ? this.fallGravityScale : 1;
+    this.vy = Math.min(this.maxFallSpeed, this.vy + this.gravity * gravScale * dt);
+
+    // Integrate horizontal & vertical position
+    const prevY = this.y;
+    const wasOnGround = this.onGround;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+
+    // Screen horizontal boundary restrictions
+    if (this.x - this.halfWidth < bounds.minX) {
+      this.x = bounds.minX + this.halfWidth;
+      if (this.vx < 0) this.vx = 0;
+    } else if (this.x + this.halfWidth > bounds.maxX) {
+      this.x = bounds.maxX - this.halfWidth;
+      if (this.vx > 0) this.vx = 0;
+    }
+
+    // Ceiling restriction
+    if (this.y - this.height < bounds.minY) {
+      this.y = bounds.minY + this.height;
+      if (this.vy < 0) this.vy = 0;
+    }
+
+    // Resolve one-way terraced platforms and main floor collisions
+    let landedY = null;
+    if (this.vy >= 0 && this.dropThroughTimer <= 0) {
+      for (const p of platforms) {
+        const overlapsX =
+          this.x + this.halfWidth * 0.72 > p.x &&
+          this.x - this.halfWidth * 0.72 < p.x + p.width;
+        if (overlapsX && prevY <= p.y + 4 && this.y >= p.y) {
+          if (landedY === null || p.y < landedY) {
+            landedY = p.y;
+          }
+        }
+      }
+    }
+
+    if (this.y >= bounds.floorY) {
+      landedY = landedY === null ? bounds.floorY : Math.min(landedY, bounds.floorY);
+    }
+
+    if (landedY !== null) {
+      const impactSpeed = this.vy;
+      this.y = landedY;
+      this.vy = 0;
+      this.onGround = true;
+
+      if (!wasOnGround && impactSpeed > 140) {
+        this.landTimer = 0.15;
+        this.scaleX = 1.24;
+        this.scaleY = 0.78;
+        this._spawnDust(this.x, this.y, 6);
+        if (audio) audio.playLand();
+      }
+    } else {
+      this.onGround = false;
+    }
+
+    // Update ground shadow Y projection
+    this.shadowY = this._findSurfaceBelow(platforms, bounds.floorY);
+
+    // Update animation state & squash-and-stretch recovery
+    this._updateAnimationState(dt);
+  }
+
+  _updateAnimationState(dt) {
+    const recovery = Math.min(1, dt * 14);
+    this.scaleX += (1 - this.scaleX) * recovery;
+    this.scaleY += (1 - this.scaleY) * recovery;
+
+    if (this.landTimer > 0) {
+      this.landTimer = Math.max(0, this.landTimer - dt);
+    }
+
+    if (!this.onGround) {
+      this.animState = "jump";
+      return;
+    }
+
+    if (this.landTimer > 0) {
+      this.animState = "land";
+      return;
+    }
+
+    if (Math.abs(this.vx) > 18) {
+      this.animState = "walk";
+      this.walkPhase += (Math.abs(this.vx) / this.maxSpeed) * dt * 13.5;
+    } else {
+      this.animState = "idle";
+      this.walkPhase = 0;
+    }
+  }
+
+  _findSurfaceBelow(platforms, floorY) {
+    let closestY = floorY;
+    for (const p of platforms) {
+      const overlapsX =
+        this.x + this.halfWidth * 0.72 > p.x &&
+        this.x - this.halfWidth * 0.72 < p.x + p.width;
+      if (overlapsX && p.y >= this.y - 2 && p.y < closestY) {
+        closestY = p.y;
+      }
+    }
+    return closestY;
+  }
+
+  _spawnDust(x, y, count) {
+    for (let i = 0; i < count; i += 1) {
+      const side = i % 2 === 0 ? -1 : 1;
+      this.dustPuffs.push({
+        x: x + side * (4 + Math.random() * 6),
+        y: y - 2 - Math.random() * 4,
+        vx: side * (22 + Math.random() * 38),
+        vy: -(12 + Math.random() * 26),
+        life: 0.28 + Math.random() * 0.14,
+        maxLife: 0.42,
+        size: 3 + Math.random() * 3,
+      });
+    }
+  }
+
+  _updateDust(dt) {
+    for (let i = this.dustPuffs.length - 1; i >= 0; i -= 1) {
+      const d = this.dustPuffs[i];
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vy += 40 * dt;
+      d.life -= dt;
+      if (d.life <= 0) {
+        this.dustPuffs.splice(i, 1);
+      }
+    }
+  }
+
+  /**
+   * Renders the industrial explorer character with helmet, work clothes,
+   * boots, utility backpack, and state-driven limb animations.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  draw(ctx) {
+    const C = CONFIG.COLORS;
+
+    // 1. Dust puffs behind/around feet
+    if (this.dustPuffs.length > 0) {
+      ctx.save();
+      for (const d of this.dustPuffs) {
+        const alpha = Math.max(0, d.life / d.maxLife) * 0.65;
+        ctx.fillStyle = `rgba(243, 197, 86, ${alpha})`;
+        ctx.fillRect(Math.round(d.x - d.size * 0.5), Math.round(d.y - d.size * 0.5), Math.ceil(d.size), Math.ceil(d.size));
+      }
+      ctx.restore();
+    }
+
+    // 2. Grounded drop shadow projected onto nearest surface below
+    const heightAboveSurface = Math.max(0, this.shadowY - this.y);
+    const shadowScale = Math.max(0.35, 1 - heightAboveSurface / 260);
+    ctx.save();
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.46 * shadowScale})`;
+    ctx.beginPath();
+    ctx.ellipse(this.x, this.shadowY + 1, 15 * shadowScale, 4.5 * shadowScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 3. Pose calculation per animation state
+    let bodyBob = 0;
+    let torsoTilt = 0;
+    let legSwing = 0;
+    let armSwing = 0;
+    let kneeBend = 0;
+    let packBounce = 0;
+
+    if (this.animState === "idle") {
+      bodyBob = Math.sin(this.animTime * 3.1) * 1.3;
+      armSwing = Math.sin(this.animTime * 3.1) * 0.06;
+      packBounce = Math.sin(this.animTime * 3.1 - 0.5) * 0.8;
+    } else if (this.animState === "walk") {
+      bodyBob = -Math.abs(Math.sin(this.walkPhase)) * 3.2;
+      torsoTilt = 0.06;
+      legSwing = Math.sin(this.walkPhase) * 0.52;
+      armSwing = -Math.sin(this.walkPhase) * 0.48;
+      packBounce = Math.cos(this.walkPhase * 2) * 1.4;
+    } else if (this.animState === "jump") {
+      if (this.vy < 0) {
+        // Ascending jump pose
+        torsoTilt = 0.05;
+        legSwing = 0.36;
+        armSwing = -0.62;
+        packBounce = 2;
+      } else {
+        // Descending fall pose
+        torsoTilt = -0.04;
+        legSwing = -0.26;
+        armSwing = -0.45;
+        packBounce = -2.2;
+      }
+    } else if (this.animState === "land") {
+      const t = this.landTimer / 0.15;
+      kneeBend = 3.5 * t;
+      bodyBob = 3.5 * t;
+      armSwing = 0.42 * t;
+      packBounce = 2.4 * t;
+    }
+
+    ctx.save();
+    ctx.translate(Math.round(this.x), Math.round(this.y));
+    ctx.scale(this.facing * this.scaleX, this.scaleY);
+
+    // Subtle warm visibility rim aura around explorer so character always pops
+    const aura = ctx.createRadialGradient(0, -30 + bodyBob, 6, 0, -30 + bodyBob, 38);
+    aura.addColorStop(0, "rgba(255, 224, 138, 0.16)");
+    aura.addColorStop(1, "rgba(255, 118, 24, 0)");
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, -30 + bodyBob, 38, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Back leg & boot
+    this._drawLegAndBoot(ctx, -3, -18 + kneeBend, -legSwing, "#2b4257", "#362013");
+
+    // Back arm (shirt sleeve)
+    this._drawArm(ctx, 3, -33 + bodyBob, -armSwing * 0.85, "#b35b20");
+
+    // Upper body group (backpack, torso, head, safety helmet)
+    ctx.save();
+    ctx.translate(0, bodyBob);
+    ctx.rotate(torsoTilt);
+
+    // Small utility backpack (strapped behind torso)
+    this._drawBackpack(ctx, -15, -38 + packBounce);
+
+    // Work clothes torso (denim coveralls over warm ochre shirt)
+    DrawUtils.outlinedRect(ctx, -9, -37, 18, 20, "#385773", C.metalOutline, 2, "#51789c");
+    // Shirt collar & undershirt V
+    ctx.fillStyle = "#d97832";
+    ctx.fillRect(-5, -36, 10, 5);
+    // Coverall shoulder straps & brass buttons
+    ctx.fillStyle = "#4d7496";
+    ctx.fillRect(-7, -36, 3, 10);
+    ctx.fillRect(4, -36, 3, 10);
+    ctx.fillStyle = C.grainBright;
+    ctx.fillRect(-7, -28, 3, 3);
+    ctx.fillRect(4, -28, 3, 3);
+    // Utility belt
+    DrawUtils.outlinedRect(ctx, -10, -21, 20, 5, C.woodDark, C.metalOutline, 1.5);
+    ctx.fillStyle = C.grainBright;
+    ctx.fillRect(0, -20, 4, 3);
+
+    // Front leg & boot drawn over belt bottom
+    ctx.restore();
+    this._drawLegAndBoot(ctx, 2, -18 + kneeBend, legSwing, "#3b5b78", "#4d2d1a");
+
+    // Re-enter torso transform for head, helmet, and front arm
+    ctx.save();
+    ctx.translate(0, bodyBob);
+    ctx.rotate(torsoTilt);
+
+    // Head & expressive face
+    DrawUtils.outlinedRect(ctx, -7, -50, 15, 13, "#ecc094", C.metalOutline, 2, "#f6d4af");
+    // Eyes (blinks cleanly)
+    const isBlinking = this.blinkTimer < 0;
+    ctx.fillStyle = C.metalOutline;
+    if (isBlinking) {
+      ctx.fillRect(2, -44, 4, 2);
+    } else {
+      ctx.fillRect(3, -45, 3, 4);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(4, -45, 1, 1);
+    }
+
+    // Safety Helmet (bright amber hard hat + headlamp)
+    ctx.beginPath();
+    ctx.moveTo(-10, -47);
+    ctx.quadraticCurveTo(-9, -60, 1, -60);
+    ctx.quadraticCurveTo(10, -60, 10, -47);
+    ctx.closePath();
+    ctx.fillStyle = C.grainBright;
+    ctx.fill();
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Helmet top ridge highlight
+    ctx.fillStyle = C.grainGlow;
+    ctx.fillRect(-5, -57, 9, 3);
+
+    // Forward helmet brim
+    DrawUtils.outlinedRect(ctx, -10, -49, 23, 4, "#d4982c", C.metalOutline, 1.8);
+
+    // Headlamp housing & glowing lens
+    DrawUtils.outlinedRect(ctx, 6, -55, 5, 5, C.metalMid, C.metalOutline, 1.5);
+    ctx.fillStyle = C.energyHot;
+    ctx.fillRect(9, -54, 3, 3);
+
+    // Front arm swinging from shoulder
+    this._drawArm(ctx, -2, -33, armSwing, "#d97832");
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  _drawBackpack(ctx, x, y) {
+    const C = CONFIG.COLORS;
+    // Main pack body
+    DrawUtils.outlinedRect(ctx, x, y, 9, 17, C.woodMid, C.metalOutline, 2, C.woodTrim);
+    // Top flap & brass clasp
+    DrawUtils.outlinedRect(ctx, x - 1, y, 10, 6, C.woodDark, C.metalOutline, 1.5);
+    ctx.fillStyle = C.grainBright;
+    ctx.fillRect(x + 2, y + 4, 3, 3);
+    // Small copper utility canister on pack bottom
+    DrawUtils.outlinedRect(ctx, x + 1, y + 12, 6, 5, C.accentCopper || "#c76434", C.metalOutline, 1.5);
+  }
+
+  _drawLegAndBoot(ctx, hipX, hipY, angle, pantColor, bootColor) {
+    const C = CONFIG.COLORS;
+    ctx.save();
+    ctx.translate(hipX, hipY);
+    ctx.rotate(angle);
+
+    // Work pants leg
+    DrawUtils.outlinedRect(ctx, -4, 0, 8, 11, pantColor, C.metalOutline, 2);
+
+    // Sturdy boot with steel toe cap and thick sole
+    DrawUtils.outlinedRect(ctx, -4, 10, 11, 7, bootColor, C.metalOutline, 2);
+    ctx.fillStyle = C.metalHighlight;
+    ctx.fillRect(3, 11, 3, 4);
+    ctx.fillStyle = C.metalOutline;
+    ctx.fillRect(-4, 16, 12, 2);
+
+    ctx.restore();
+  }
+
+  _drawArm(ctx, shoulderX, shoulderY, angle, sleeveColor) {
+    const C = CONFIG.COLORS;
+    ctx.save();
+    ctx.translate(shoulderX, shoulderY);
+    ctx.rotate(angle);
+
+    // Rolled work shirt sleeve
+    DrawUtils.outlinedRect(ctx, -3, 0, 6, 11, sleeveColor, C.metalOutline, 1.8);
+    // Work glove / hand
+    DrawUtils.outlinedRect(ctx, -3, 10, 6, 5, "#ecc094", C.metalOutline, 1.5);
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Holds all mutable runtime state for Granary Thermopile.
+ */
+/* --------------------------------------------------------------------------
+   5. Game State Initialization
    -------------------------------------------------------------------------- */
 
 /**
@@ -282,6 +796,7 @@ class GameState {
 
     this.loadSettings();
     this.loadProgress();
+    this.player = new Player(CONFIG.LOGICAL_WIDTH * 0.5, 608);
     this.reset();
   }
 
@@ -302,13 +817,8 @@ class GameState {
     this.granaryReserves = 100;
     this.currentSector = LEVELS[0].sector;
 
-    // Placeholder explorer state positioned cleanly on the central deck
-    this.player = {
-      x: CONFIG.LOGICAL_WIDTH * 0.5,
-      y: 590,
-      radius: 17,
-      speed: 250,
-    };
+    // Reset reusable explorer character on the central granary deck
+    this.player.reset(CONFIG.LOGICAL_WIDTH * 0.5, 608);
 
     // Entity collections ready for upcoming systems
     this.entities = [];
@@ -322,8 +832,7 @@ class GameState {
     this.sessionTime = 0;
     this.thermopileTemp = 305 + levelInfo.number * 7.2;
     this.granaryReserves = 100;
-    this.player.x = CONFIG.LOGICAL_WIDTH * 0.5;
-    this.player.y = 590;
+    this.player.reset(CONFIG.LOGICAL_WIDTH * 0.5, 608);
   }
 
   /** Marks the given level completed and unlocks the next sequential level. */
@@ -1561,8 +2070,10 @@ class Renderer {
     // Layered industrial grain elevator world
     this.scene.draw(ctx, state);
 
-    // Player marker, interaction hints & HUD
-    this._drawPlayerPlaceholder(ctx, state);
+    // Player character, interaction hints & HUD
+    if (state.mode !== GAME_STATES.TITLE) {
+      state.player.draw(ctx);
+    }
     this._drawCoreInteractionPrompt(ctx, state);
     this._drawHUD(ctx, state);
 
@@ -1579,8 +2090,8 @@ class Renderer {
       return;
     }
 
-    const dist = Math.hypot(state.player.x - 640, state.player.y - 460);
-    if (dist > 130) {
+    const dist = Math.hypot(state.player.x - 640, state.player.centerY - 460);
+    if (dist > 140) {
       return;
     }
 
@@ -1591,55 +2102,6 @@ class Renderer {
     ctx.fillStyle = C.grainBright;
     ctx.font = "700 13px 'Segoe UI', system-ui, sans-serif";
     ctx.fillText("Press [E] to Stabilize Core & Complete Level", 640, 254);
-    ctx.restore();
-  }
-
-  /** Draws a high-contrast explorer lantern-bot marker so gameplay position is clear. */
-  _drawPlayerPlaceholder(ctx, state) {
-    if (state.mode === GAME_STATES.TITLE) {
-      return;
-    }
-
-    const C = CONFIG.COLORS;
-    const { x, y, radius } = state.player;
-    const bob = Math.sin(state.elapsedTime * 5.2) * 2;
-
-    ctx.save();
-
-    // Soft ground shadow
-    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
-    ctx.beginPath();
-    ctx.ellipse(x, y + radius + 1, radius * 0.9, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Warm glowing visor aura
-    const glow = ctx.createRadialGradient(x, y + bob, 4, x, y + bob, radius * 1.9);
-    glow.addColorStop(0, "rgba(255, 226, 138, 0.35)");
-    glow.addColorStop(1, "rgba(255, 118, 24, 0)");
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(x, y + bob, radius * 1.9, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Metallic body with crisp cartoon outline
-    ctx.fillStyle = C.metalLight;
-    ctx.strokeStyle = C.metalOutline;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(x, y + bob, radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Golden-orange lantern core visor
-    ctx.fillStyle = C.energyBright;
-    ctx.beginPath();
-    ctx.arc(x, y + bob - 1, radius * 0.48, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = C.grainGlow;
-    ctx.fillRect(Math.round(x - 3), Math.round(y + bob - 4), 4, 4);
-
     ctx.restore();
   }
 
@@ -1683,6 +2145,7 @@ class Renderer {
 
     const lines = [
       `STATE: ${state.mode.toUpperCase()}`,
+      `PLAYER: (${Math.round(state.player.x)}, ${Math.round(state.player.y)}) [${state.player.animState.toUpperCase()}]`,
       `FPS: ${state.fps}`,
       `CANVAS: ${this.displayWidth}x${this.displayHeight} (DPR ${this.dpr.toFixed(2)})`,
       `LOGICAL: ${CONFIG.LOGICAL_WIDTH}x${CONFIG.LOGICAL_HEIGHT}`,
@@ -2163,42 +2626,24 @@ class Game {
     }
 
     this.state.sessionTime += dt;
-    this._updatePlayerPlaceholder(dt);
+    this.state.player.update(
+      dt,
+      this.input,
+      this.scene.platforms,
+      {
+        minX: 26,
+        maxX: CONFIG.LOGICAL_WIDTH - 26,
+        minY: 112,
+        floorY: 608,
+      },
+      this.audio
+    );
 
     // Allow completing the level directly in-world by pressing E at the Thermopile Core
-    const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.y - 460);
-    if (distToCore <= 130 && this.input.wasPressed("KeyE")) {
+    const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.centerY - 460);
+    if (distToCore <= 140 && this.input.wasPressed("KeyE")) {
       this.completeCurrentLevel();
     }
-  }
-
-  /** Basic 4-directional placeholder movement bounded inside the elevator hall. */
-  _updatePlayerPlaceholder(dt) {
-    let moveX = 0;
-    let moveY = 0;
-
-    if (this.input.isDown("KeyA") || this.input.isDown("ArrowLeft")) moveX -= 1;
-    if (this.input.isDown("KeyD") || this.input.isDown("ArrowRight")) moveX += 1;
-    if (this.input.isDown("KeyW") || this.input.isDown("ArrowUp")) moveY -= 1;
-    if (this.input.isDown("KeyS") || this.input.isDown("ArrowDown")) moveY += 1;
-
-    if (moveX !== 0 && moveY !== 0) {
-      const invSqrt2 = Math.SQRT1_2;
-      moveX *= invSqrt2;
-      moveY *= invSqrt2;
-    }
-
-    const player = this.state.player;
-    player.x += moveX * player.speed * dt;
-    player.y += moveY * player.speed * dt;
-
-    const minX = 26 + player.radius;
-    const maxX = CONFIG.LOGICAL_WIDTH - 26 - player.radius;
-    const minY = 120 + player.radius;
-    const maxY = 608 - player.radius;
-
-    player.x = Math.max(minX, Math.min(maxX, player.x));
-    player.y = Math.max(minY, Math.min(maxY, player.y));
   }
 
   /** Samples frames per second once every 0.5 seconds. */
