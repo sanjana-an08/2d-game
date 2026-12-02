@@ -90,42 +90,67 @@ const LEVELS = Object.freeze([
     name: "Outer Silo Intake",
     description: "Calibrate primary grain chutes and stabilize initial intake flow.",
     sector: "Sector 01 • Outer Silo Intake",
+    doors: [
+      { x: 1170, y: 608, label: "AUX-01", requiredThermopiles: [0] },
+    ],
   },
   {
     number: 2,
     name: "Terraced Loftway",
     description: "Traverse timber-and-steel grain terraces above the main hopper.",
     sector: "Sector 02 • Terraced Loftway",
+    doors: [
+      { x: 992, y: 304, label: "LOFT-02", requiredThermopiles: [1] },
+    ],
   },
   {
     number: 3,
     name: "Conveyor Junction",
     description: "Synchronize twin grain belts and clear clogged diverter valves.",
     sector: "Sector 03 • Conveyor Junction",
+    doors: [
+      { x: 54, y: 608, label: "WEST-03", requiredThermopiles: [0] },
+      { x: 1170, y: 608, label: "EAST-03", requiredThermopiles: [2] },
+    ],
   },
   {
     number: 4,
     name: "Steam & Gearworks",
     description: "Navigate interlocking flywheels and pressurized thermal ducts.",
     sector: "Sector 04 • Steam & Gearworks",
+    doors: [
+      { x: 415, y: 332, label: "GEAR-04", requiredThermopiles: [0, 1] },
+    ],
   },
   {
     number: 5,
     name: "Thermopile Conduit",
     description: "Reroute glowing orange energy coils across the central elevator shaft.",
     sector: "Sector 05 • Thermopile Conduit",
+    doors: [
+      { x: 992, y: 304, label: "UPPER-05", requiredThermopiles: [0, 2] },
+      { x: 1170, y: 608, label: "FLOOR-05", requiredThermopiles: [1, 2] },
+    ],
   },
   {
     number: 6,
     name: "Upper Clerestory",
     description: "Balance high-altitude catwalks beneath golden skylight beams.",
     sector: "Sector 06 • Upper Clerestory",
+    doors: [
+      { x: 478, y: 454, label: "WEST-06", requiredThermopiles: [0, 1] },
+      { x: 780, y: 446, label: "EAST-06", requiredThermopiles: [1, 2] },
+    ],
   },
   {
     number: 7,
     name: "Core Reactor Chamber",
     description: "Ignite the master Granary Thermopile and secure the entire harvest.",
     sector: "Sector 07 • Core Reactor Chamber",
+    doors: [
+      { x: 54, y: 608, label: "VAULT-A", requiredThermopiles: [0, 1, 2] },
+      { x: 1170, y: 608, label: "VAULT-B", requiredThermopiles: [0, 1, 2] },
+    ],
   },
 ]);
 
@@ -233,6 +258,12 @@ class AudioFeedback {
 
   playAlignTick() {
     this._playTone(480, 0.03, "square", 0.025, 520);
+  }
+
+  playDoorUnlock() {
+    this._playTone(220, 0.14, "triangle", 0.1, 330);
+    setTimeout(() => this._playTone(440, 0.16, "triangle", 0.1, 660), 90);
+    setTimeout(() => this._playTone(660, 0.24, "sine", 0.11, 880), 190);
   }
 }
 
@@ -2476,6 +2507,295 @@ class EnergyPulse {
   }
 }
 
+/**
+ * Reusable metallic auxiliary exit door unlocked once its connected
+ * Thermopile arrays reach 100% charge.
+ */
+class AuxiliaryDoor {
+  /**
+   * @param {object} options
+   * @param {number} options.x - Center X coordinate on floor/terrace.
+   * @param {number} options.y - Baseline Y coordinate (floor/terrace surface).
+   * @param {string} [options.label]
+   * @param {number[]} [options.requiredThermopiles] - 0-based indices into scene.thermopiles.
+   */
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.width = options.width ?? 54;
+    this.height = options.height ?? 84;
+    this.label = options.label || "AUX-DOOR";
+    this.requiredThermopiles = Array.isArray(options.requiredThermopiles) && options.requiredThermopiles.length > 0
+      ? [...options.requiredThermopiles]
+      : [0];
+    this.reset();
+  }
+
+  reset() {
+    this.unlocked = false;
+    this.openProgress = 0;
+    this.unlockFlash = 0;
+    this.chargingProgress = 0; // 0..100 average across required thermopiles
+    this.isPlayerNear = false;
+    this.playerInside = false;
+  }
+
+  /** Checks whether the player character overlaps the open doorway interior. */
+  isPlayerInside(player) {
+    if (!player) return false;
+    const withinX = Math.abs(player.x - this.x) <= this.width * 0.42;
+    const withinY = player.y >= this.y - this.height + 8 && player.y <= this.y + 8;
+    return withinX && withinY;
+  }
+
+  /**
+   * Evaluates connected thermopiles, triggers unlock animation & sound,
+   * and tracks player proximity/entry.
+   */
+  update(dt, thermopiles, player = null, audio = null, onSparks = null) {
+    let totalPct = 0;
+    let allCharged = true;
+
+    for (const idx of this.requiredThermopiles) {
+      const tp = thermopiles[idx];
+      if (!tp) {
+        allCharged = false;
+        continue;
+      }
+      totalPct += tp.chargeValue;
+      if (!tp.isCharged) {
+        allCharged = false;
+      }
+    }
+
+    this.chargingProgress = this.requiredThermopiles.length > 0
+      ? totalPct / this.requiredThermopiles.length
+      : 0;
+
+    // Transition from locked -> unlocked when all required thermopiles are 100% charged
+    if (!this.unlocked && allCharged) {
+      this.unlocked = true;
+      this.unlockFlash = 1;
+      if (audio) audio.playDoorUnlock();
+      if (onSparks) onSparks(this.x, this.y - this.height * 0.5, 22, true);
+    }
+
+    // Smooth door-opening animation
+    if (this.unlocked && this.openProgress < 1) {
+      this.openProgress = Math.min(1, this.openProgress + dt * 1.45);
+    }
+    if (this.unlockFlash > 0) {
+      this.unlockFlash = Math.max(0, this.unlockFlash - dt * 1.8);
+    }
+
+    if (player) {
+      const dist = Math.hypot(player.x - this.x, player.centerY - (this.y - this.height * 0.5));
+      this.isPlayerNear = dist <= 110;
+      this.playerInside = this.isPlayerInside(player);
+    } else {
+      this.isPlayerNear = false;
+      this.playerInside = false;
+    }
+  }
+
+  /**
+   * Renders the metallic doorframe, sliding split blast shutters, charging progress,
+   * linked thermopile indicator LEDs, and unlocked entry beacon.
+   */
+  draw(ctx, time, thermopiles, showPrompt = false) {
+    const C = CONFIG.COLORS;
+    const x = this.x - this.width * 0.5;
+    const y = this.y - this.height;
+    const w = this.width;
+    const h = this.height;
+    const easeOpen = 1 - Math.pow(1 - this.openProgress, 3);
+    const pulse = 0.65 + 0.35 * Math.sin(time * 4.5 + this.x * 0.02);
+
+    ctx.save();
+
+    // Subtle power link trace toward required thermopiles when player is nearby
+    if (showPrompt && this.isPlayerNear && !this.unlocked) {
+      ctx.save();
+      ctx.setLineDash([5, 6]);
+      ctx.lineDashOffset = -(time * 28);
+      ctx.lineWidth = 1.6;
+      for (const idx of this.requiredThermopiles) {
+        const tp = thermopiles[idx];
+        if (!tp) continue;
+        ctx.strokeStyle = tp.isCharged
+          ? "rgba(255, 227, 156, 0.55)"
+          : "rgba(255, 132, 36, 0.32)";
+        ctx.beginPath();
+        ctx.moveTo(this.x, y + 12);
+        ctx.lineTo(tp.cx, tp.cy);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 1. Unlocked golden aura behind doorframe
+    if (this.unlocked) {
+      const auraR = 54 + easeOpen * 18 + this.unlockFlash * 22;
+      const grad = ctx.createRadialGradient(this.x, this.y - h * 0.5, 6, this.x, this.y - h * 0.5, auraR);
+      grad.addColorStop(0, `rgba(255, 232, 160, ${0.42 * pulse + this.unlockFlash * 0.3})`);
+      grad.addColorStop(0.6, `rgba(114, 201, 122, ${0.18 * easeOpen})`);
+      grad.addColorStop(1, "rgba(255, 157, 59, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y - h * 0.5, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. Heavy metallic doorframe
+    DrawUtils.rivetedPlate(ctx, x - 5, y - 6, w + 10, h + 6, C.metalDark, C.metalLight, C.metalOutline, 20);
+
+    // Inner doorway chamber
+    const innerX = x + 4;
+    const innerY = y + 4;
+    const innerW = w - 8;
+    const innerH = h - 6;
+
+    if (this.unlocked) {
+      const portalGrad = ctx.createLinearGradient(this.x, innerY + innerH, this.x, innerY);
+      portalGrad.addColorStop(0, "#ff9d3b");
+      portalGrad.addColorStop(0.55, "#ffe39c");
+      portalGrad.addColorStop(1, "#fff6d6");
+      ctx.fillStyle = portalGrad;
+      ctx.fillRect(innerX, innerY, innerW, innerH);
+    } else {
+      ctx.fillStyle = "#110e0d";
+      ctx.fillRect(innerX, innerY, innerW, innerH);
+    }
+
+    // 3. Sliding split metallic blast shutters (animated via easeOpen)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(innerX, innerY, innerW, innerH);
+    ctx.clip();
+
+    const halfW = innerW * 0.5;
+    const slideDist = halfW * easeOpen;
+
+    // Left blast shutter
+    DrawUtils.rivetedPlate(
+      ctx,
+      innerX - slideDist,
+      innerY,
+      halfW,
+      innerH,
+      C.metalMid,
+      C.metalHighlight,
+      C.metalOutline,
+      22
+    );
+    // Right blast shutter
+    DrawUtils.rivetedPlate(
+      ctx,
+      innerX + halfW + slideDist,
+      innerY,
+      halfW,
+      innerH,
+      C.metalMid,
+      C.metalHighlight,
+      C.metalOutline,
+      22
+    );
+
+    // Center locking seal bar (visible when locked)
+    if (easeOpen < 0.25) {
+      const lockAlpha = 1 - easeOpen * 4;
+      ctx.globalAlpha = lockAlpha;
+      DrawUtils.outlinedRect(ctx, this.x - 12, this.y - h * 0.5 - 6, 24, 12, C.woodDark, C.metalOutline, 1.5);
+      ctx.fillStyle = this.chargingProgress > 0 ? C.energyBright : "#e05d44";
+      ctx.fillRect(this.x - 3, this.y - h * 0.5 - 3, 6, 6);
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+
+    // Inner doorway outline & threshold caution trim
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(innerX, innerY, innerW, innerH);
+    ctx.fillStyle = this.unlocked ? "#72c97a" : C.grainMid;
+    ctx.fillRect(x, this.y - 4, w, 4);
+
+    // 4. Unlocked Visual Indicator Beacon on top of doorframe
+    const beaconY = y - 15;
+    DrawUtils.outlinedRect(ctx, this.x - 10, beaconY, 20, 9, C.metalDark, C.metalOutline, 1.5);
+    ctx.fillStyle = this.unlocked ? "#72c97a" : this.chargingProgress > 0 ? C.energyBright : "#e05d44";
+    ctx.fillRect(this.x - 6, beaconY + 2, 12, 5);
+
+    // 5. Charging Progress Bar, Linked Thermopile LEDs & Status Plaque
+    const pct = Math.round(this.chargingProgress);
+    const barW = Math.max(78, w + 26);
+    const barX = this.x - barW * 0.5;
+    const barY = y - 42;
+
+    DrawUtils.outlinedRect(
+      ctx,
+      barX,
+      barY,
+      barW,
+      23,
+      C.hudBg,
+      this.unlocked ? "#72c97a" : C.hudBorder,
+      1.5
+    );
+
+    // Progress fill bar along bottom of plaque
+    ctx.fillStyle = "#241d19";
+    ctx.fillRect(barX + 4, barY + 16, barW - 8, 4);
+    ctx.fillStyle = this.unlocked ? "#72c97a" : C.energyBright;
+    ctx.fillRect(barX + 4, barY + 16, Math.max(0, (barW - 8) * (pct / 100)), 4);
+
+    // Header label + connected thermopile pips
+    ctx.fillStyle = this.unlocked ? "#72c97a" : C.grainBright;
+    ctx.font = "700 9.5px Consolas, monospace";
+    ctx.textAlign = "left";
+    const statusTxt = this.unlocked ? "OPEN" : `${pct}%`;
+    ctx.fillText(`${this.label} ${statusTxt}`, barX + 5, barY + 12);
+
+    // Individual required thermopile indicator dots on right side of plaque
+    const dotCount = this.requiredThermopiles.length;
+    this.requiredThermopiles.forEach((tpIdx, i) => {
+      const tp = thermopiles[tpIdx];
+      const dotX = barX + barW - 8 - (dotCount - 1 - i) * 9;
+      const dotY = barY + 8;
+      ctx.fillStyle = tp && tp.isCharged ? "#ffe39c" : tp && tp.chargeValue > 0 ? C.energyBright : "#4a3d35";
+      ctx.beginPath();
+      ctx.arc(dotX, dotY, 3, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 6. Entry / Unlock prompt when player approaches
+    if (showPrompt && (this.isPlayerNear || this.unlocked)) {
+      const promptText = this.unlocked
+        ? "UNLOCKED — ENTER DOOR"
+        : `LOCKED • CHARGE TP-${this.requiredThermopiles.map((i) => i + 1).join("+")}`;
+      const pw = promptText.length * 6.3 + 16;
+      const py = barY - 22;
+      if (this.unlocked || this.isPlayerNear) {
+        DrawUtils.outlinedRect(
+          ctx,
+          this.x - pw * 0.5,
+          py,
+          pw,
+          18,
+          C.hudBg,
+          this.unlocked ? "#72c97a" : C.grainBright,
+          1.2
+        );
+        ctx.fillStyle = this.unlocked ? "#a8f0ae" : C.textPrimary;
+        ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(promptText, this.x, py + 12);
+      }
+    }
+
+    ctx.restore();
+  }
+}
+
 /* --------------------------------------------------------------------------
    8. Game State Initialization
    -------------------------------------------------------------------------- */
@@ -3449,13 +3769,26 @@ class EnvironmentScene {
     this.fadingTrails = [];
     this.energySparks = [];
     this.activePathPreview = null;
+    this.auxiliaryDoors = [];
+    this.configureLevel(1);
   }
 
-  /** Resets interactive energy objects for a fresh level run. */
+  /** Configures per-level AuxiliaryDoor instances and resets energy objects. */
+  configureLevel(levelNumber) {
+    this.resetEnergyMechanics();
+    const levelCfg = LEVELS[levelNumber - 1] || LEVELS[0];
+    const doorDefs = Array.isArray(levelCfg.doors) ? levelCfg.doors : [];
+    this.auxiliaryDoors = doorDefs.map((d) => new AuxiliaryDoor(d));
+  }
+
+  /** Resets interactive energy objects and door states for a fresh level run. */
   resetEnergyMechanics() {
     this.embers.forEach((e) => e.reset());
     this.bumperWalls.forEach((b) => b.reset());
     this.thermopiles.forEach((t) => t.reset());
+    if (this.auxiliaryDoors) {
+      this.auxiliaryDoors.forEach((d) => d.reset());
+    }
     this.selectedBumperIndex = 1;
     this.draggingBumperIndex = -1;
     this.selectedThermopileIndex = -1;
@@ -3464,6 +3797,17 @@ class EnvironmentScene {
     this.fadingTrails = [];
     this.energySparks = [];
     this.activePathPreview = null;
+  }
+
+  /** Returns the unlocked open AuxiliaryDoor the player has entered, or null. */
+  checkDoorEntry(player) {
+    if (!player) return null;
+    for (const door of this.auxiliaryDoors) {
+      if (door.unlocked && door.openProgress >= 0.5 && door.isPlayerInside(player)) {
+        return door;
+      }
+    }
+    return null;
   }
 
   /** Spawns orange spark particles when pulses bounce or charge thermopiles. */
@@ -3673,11 +4017,14 @@ class EnvironmentScene {
   getEnergyStatus() {
     const readyEmbers = this.embers.filter((e) => e.state === EMBER_STATES.READY).length;
     const chargedArrays = this.thermopiles.filter((t) => t.isCharged).length;
+    const openDoors = this.auxiliaryDoors.filter((d) => d.unlocked).length;
     return {
       readyEmbers,
       totalEmbers: this.embers.length,
       chargedArrays,
       totalArrays: this.thermopiles.length,
+      openDoors,
+      totalDoors: this.auxiliaryDoors.length,
       activePulses: this.energyPulses.length,
     };
   }
@@ -3781,10 +4128,19 @@ class EnvironmentScene {
   update(dt, player = null, bounds = null, audio = null, pointer = null) {
     this.particles.update(dt);
 
-    // Update cooling embers, angled bumper walls, thermopiles, pulses, trails, and spark bursts
+    // Update cooling embers, angled bumper walls, thermopiles, auxiliary doors, pulses & sparks
     this.embers.forEach((ember) => ember.update(dt, player));
     this.bumperWalls.forEach((bumper) => bumper.update(dt, pointer));
     this.thermopiles.forEach((tp) => tp.update(dt, player, pointer));
+    this.auxiliaryDoors.forEach((door) =>
+      door.update(
+        dt,
+        this.thermopiles,
+        player,
+        audio,
+        (sx, sy, count, burst) => this.spawnEnergySparks(sx, sy, count, burst)
+      )
+    );
 
     if (bounds) {
       for (let i = this.energyPulses.length - 1; i >= 0; i -= 1) {
@@ -3844,6 +4200,11 @@ class EnvironmentScene {
 
     // Main foreground architecture & gameplay deck
     this._drawMainStructure(ctx, time);
+
+    // Auxiliary exit doors (drawn behind player so explorer can enter open portal)
+    this.auxiliaryDoors.forEach((door) =>
+      door.draw(ctx, time, this.thermopiles, state.mode === GAME_STATES.PLAYING)
+    );
 
     // Live valid/invalid path preview, Bumper walls, Thermopiles, Embers & Pulses
     if (state.mode === GAME_STATES.PLAYING && this.activePathPreview) {
@@ -4361,7 +4722,7 @@ class Renderer {
     ctx.fillStyle = C.textPrimary;
     ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
     ctx.fillText(
-      `Embers: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays Charged: ${energy.chargedArrays}/${energy.totalArrays}   |   Temp: ${state.thermopileTemp.toFixed(1)}°C`,
+      `Embers: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays: ${energy.chargedArrays}/${energy.totalArrays}   |   Doors Open: ${energy.openDoors}/${energy.totalDoors}`,
       52,
       66
     );
@@ -4761,7 +5122,7 @@ class Game {
       return;
     }
     this.state.setLevel(levelNumber);
-    this.scene.resetEnergyMechanics();
+    this.scene.configureLevel(levelNumber);
     this.state.mode = GAME_STATES.PLAYING;
     this.menu.sync();
   }
@@ -4911,6 +5272,12 @@ class Game {
 
     // Mouse drag & keyboard Q/E bumper-wall rotation + thermopile alignment
     this.scene.handleEnergyControls(dt, this.input, this.state.player, playBounds, this.audio);
+
+    // Check if player entered an unlocked auxiliary door -> trigger level completion
+    if (this.scene.checkDoorEntry(this.state.player)) {
+      this.completeCurrentLevel();
+      return;
+    }
 
     // Interactive [E]: Activate nearby Cooling Ember; [F]: Stabilize Central Core
     if (this.input.wasPressed("KeyE")) {

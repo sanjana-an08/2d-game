@@ -39,6 +39,9 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
   - Rotatable angled bumper walls controlled via **Q** / **E** (with **Tab** to cycle) or direct **mouse dragging** / scroll wheel.
   - Specular normal reflection (`ReflectionUtils.reflectCircleFromOBB`) supporting multiple successive rebounds, recoil/ripple rebound animations, glowing energy trails, and live valid/invalid path tracing (`ReflectionUtils.traceEnergyPath`).
   - Solid walls (`ReflectionUtils.reflectCircleFromAABB`) block and reflect energy without counting as angled bumper rebounds; direct ember pulses never charge thermopiles.
+- **Auxiliary Door Unlocking System (`AuxiliaryDoor`)**:
+  - Each level configures one or two reusable metallic auxiliary doors (`LEVELS[i].doors`) connected to specific required `Thermopile` arrays.
+  - Doors start locked, display live charging progress and linked thermopile LEDs, animate open with sliding blast shutters and glowing portal beacons once required arrays reach `100%`, and trigger level completion (unlocking the next level) when entered.
 - **Settings & Audio**: Adjustable master volume, UI/movement sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
 
 ## Controls
