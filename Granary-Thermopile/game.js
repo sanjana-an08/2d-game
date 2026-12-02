@@ -217,8 +217,9 @@ class AudioFeedback {
     setTimeout(() => this._playTone(540, 0.14, "sine", 0.08, 760), 45);
   }
 
-  playBumperHit() {
-    this._playTone(580, 0.09, "sine", 0.085, 860);
+  playBumperHit(reboundCount = 1) {
+    const base = 540 + Math.min(4, reboundCount - 1) * 75;
+    this._playTone(base, 0.095, "sine", 0.085, base + 260);
   }
 
   playArrayCharge() {
@@ -878,14 +879,14 @@ class Player {
       this.currentSurface = null;
     }
 
-    // 3) Final outer playable area boundary guard
+    // 4) Final outer playable area boundary guard
     CollisionUtils.clampPlayableBounds(this, bounds);
 
-    // 4) Platform edge detection & shadow projection
+    // 5) Platform edge detection & shadow projection
     this.edgeState = CollisionUtils.detectPlatformEdge(this, this.currentSurface);
     this.shadowY = CollisionUtils.findSurfaceBelow(this, colliders, bounds.floorY);
 
-    // 5) Animation state & squash-and-stretch recovery
+    // 6) Animation state & squash-and-stretch recovery
     this._updateAnimationState(dt);
   }
 
@@ -1161,7 +1162,287 @@ class Player {
  * Holds all mutable runtime state for Granary Thermopile.
  */
 /* --------------------------------------------------------------------------
-   6. Cooling Ember Energy-Source Mechanic & Pulse Interactions
+   6. Reusable Energy Reflection & Path-Tracing Utilities
+   -------------------------------------------------------------------------- */
+
+const ReflectionUtils = {
+  /**
+   * Reflects velocity vector (vx, vy) across unit normal (nx, ny).
+   */
+  reflectVector(vx, vy, nx, ny) {
+    const dot = vx * nx + vy * ny;
+    return {
+      vx: vx - 2 * dot * nx,
+      vy: vy - 2 * dot * ny,
+      dot,
+    };
+  },
+
+  /** Transforms world point (px, py) into local space of a rectangle rotated by angleRad. */
+  worldToLocal(px, py, cx, cy, angleRad) {
+    const cos = Math.cos(-angleRad);
+    const sin = Math.sin(-angleRad);
+    const dx = px - cx;
+    const dy = py - cy;
+    return {
+      x: cos * dx - sin * dy,
+      y: sin * dx + cos * dy,
+    };
+  },
+
+  /** Transforms local point/vector (lx, ly) back into world space. */
+  localToWorld(lx, ly, cx, cy, angleRad) {
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    return {
+      x: cx + (cos * lx - sin * ly),
+      y: cy + (sin * lx + cos * ly),
+    };
+  },
+
+  /**
+   * Tests circle vs rotated OBB (angled BumperWall) and returns world contact + normal.
+   */
+  circleIntersectsOBB(cx, cy, radius, box) {
+    const local = this.worldToLocal(cx, cy, box.cx, box.cy, box.angleRad);
+    const hw = box.width * 0.5;
+    const hh = box.height * 0.5;
+
+    const closestX = Math.max(-hw, Math.min(hw, local.x));
+    const closestY = Math.max(-hh, Math.min(hh, local.y));
+    const distX = local.x - closestX;
+    const distY = local.y - closestY;
+    const dist = Math.hypot(distX, distY);
+
+    if (dist > radius) {
+      return { hit: false };
+    }
+
+    let lnx = 0;
+    let lny = -1;
+    if (dist > 0.0001) {
+      lnx = distX / dist;
+      lny = distY / dist;
+    } else {
+      const penX = hw - Math.abs(local.x);
+      const penY = hh - Math.abs(local.y);
+      if (penX < penY) {
+        lnx = local.x >= 0 ? 1 : -1;
+        lny = 0;
+      } else {
+        lnx = 0;
+        lny = local.y >= 0 ? 1 : -1;
+      }
+    }
+
+    const wNormal = this.localToWorld(lnx, lny, 0, 0, box.angleRad);
+    const wContact = this.localToWorld(closestX, closestY, box.cx, box.cy, box.angleRad);
+    return {
+      hit: true,
+      contactX: wContact.x,
+      contactY: wContact.y,
+      nx: wNormal.x,
+      ny: wNormal.y,
+      localClosestX: closestX,
+      localClosestY: closestY,
+      localNx: lnx,
+      localNy: lny,
+    };
+  },
+
+  /**
+   * Reflects a moving circle off a rotated BumperWall using its exact surface angle.
+   */
+  reflectCircleFromOBB(entity, box) {
+    const hitInfo = this.circleIntersectsOBB(entity.x, entity.y, entity.radius, box);
+    if (!hitInfo.hit) {
+      return { hit: false };
+    }
+
+    const dot = entity.vx * hitInfo.nx + entity.vy * hitInfo.ny;
+    if (dot < 0) {
+      const reflected = this.reflectVector(entity.vx, entity.vy, hitInfo.nx, hitInfo.ny);
+      entity.vx = reflected.vx;
+      entity.vy = reflected.vy;
+    }
+
+    const pushOut = this.localToWorld(
+      hitInfo.localClosestX + hitInfo.localNx * (entity.radius + 1),
+      hitInfo.localClosestY + hitInfo.localNy * (entity.radius + 1),
+      box.cx,
+      box.cy,
+      box.angleRad
+    );
+    entity.x = pushOut.x;
+    entity.y = pushOut.y;
+
+    return {
+      hit: true,
+      contactX: hitInfo.contactX,
+      contactY: hitInfo.contactY,
+      nx: hitInfo.nx,
+      ny: hitInfo.ny,
+    };
+  },
+
+  /**
+   * Reflects a moving circle off an axis-aligned solid wall (never passes through).
+   */
+  reflectCircleFromAABB(entity, prevX, prevY, rect) {
+    const cx = Math.max(rect.left, Math.min(rect.right, entity.x));
+    const cy = Math.max(rect.top, Math.min(rect.bottom, entity.y));
+    if (Math.hypot(entity.x - cx, entity.y - cy) > entity.radius) {
+      return false;
+    }
+
+    const fromLeft = prevX <= rect.left;
+    const fromRight = prevX >= rect.right;
+    const fromTop = prevY <= rect.top;
+    const fromBottom = prevY >= rect.bottom;
+
+    if (fromLeft || fromRight) {
+      entity.vx = fromLeft ? -Math.abs(entity.vx) : Math.abs(entity.vx);
+      entity.x = fromLeft ? rect.left - entity.radius : rect.right + entity.radius;
+    } else if (fromTop || fromBottom) {
+      entity.vy = fromTop ? -Math.abs(entity.vy) : Math.abs(entity.vy);
+      entity.y = fromTop ? rect.top - entity.radius : rect.bottom + entity.radius;
+    } else {
+      const dLeft = Math.abs(entity.x - rect.left);
+      const dRight = Math.abs(rect.right - entity.x);
+      const dTop = Math.abs(entity.y - rect.top);
+      const dBottom = Math.abs(rect.bottom - entity.y);
+      const m = Math.min(dLeft, dRight, dTop, dBottom);
+      if (m === dLeft || m === dRight) {
+        entity.vx *= -1;
+      } else {
+        entity.vy *= -1;
+      }
+    }
+    return true;
+  },
+
+  /**
+   * Traces an energy trajectory using exact bumper-wall reflections and solid wall checks
+   * to detect valid (>= 1 bumper rebound -> thermopile) vs invalid direct paths.
+   */
+  traceEnergyPath(originX, originY, dirX, dirY, bumperWalls, thermopiles, wallSolids, bounds, maxBounces = 5) {
+    const mag = Math.hypot(dirX, dirY) || 1;
+    const sim = {
+      x: originX,
+      y: originY,
+      vx: (dirX / mag) * 490,
+      vy: (dirY / mag) * 490,
+      radius: 9,
+    };
+
+    const points = [{ x: originX, y: originY }];
+    const reboundPoints = [];
+    let bounces = 0;
+    let angledBounces = 0;
+    let hitThermopile = null;
+    let status = "miss";
+
+    const stepDt = 0.008;
+    const maxSteps = 320;
+
+    for (let i = 0; i < maxSteps; i += 1) {
+      const prevX = sim.x;
+      const prevY = sim.y;
+      sim.x += sim.vx * stepDt;
+      sim.y += sim.vy * stepDt;
+
+      // Check Thermopile hit
+      for (const tp of thermopiles) {
+        const cx = Math.max(tp.left, Math.min(tp.right, sim.x));
+        const cy = Math.max(tp.top, Math.min(tp.bottom, sim.y));
+        if (Math.hypot(sim.x - cx, sim.y - cy) <= sim.radius) {
+          points.push({ x: sim.x, y: sim.y });
+          hitThermopile = tp;
+          status = angledBounces >= 1 ? "valid" : "direct_invalid";
+          return {
+            points,
+            reboundPoints,
+            angledBounces,
+            hitThermopile,
+            isValidPath: status === "valid",
+            status,
+          };
+        }
+      }
+
+      // Check Angled BumperWall reflection
+      let bounced = false;
+      for (const bumper of bumperWalls) {
+        const res = this.reflectCircleFromOBB(sim, bumper);
+        if (res.hit) {
+          bounces += 1;
+          angledBounces += 1;
+          points.push({ x: res.contactX, y: res.contactY });
+          reboundPoints.push({ x: res.contactX, y: res.contactY });
+          bounced = true;
+          break;
+        }
+      }
+
+      // Check solid walls
+      if (!bounced) {
+        for (const wall of wallSolids) {
+          if (wall.kind === "ground") continue;
+          if (this.reflectCircleFromAABB(sim, prevX, prevY, wall)) {
+            bounces += 1;
+            points.push({ x: sim.x, y: sim.y });
+            bounced = true;
+            break;
+          }
+        }
+      }
+
+      // Check outer hall boundaries
+      if (!bounced) {
+        let hitEdge = false;
+        if (sim.x - sim.radius <= bounds.minX) {
+          sim.x = bounds.minX + sim.radius;
+          sim.vx = Math.abs(sim.vx);
+          hitEdge = true;
+        } else if (sim.x + sim.radius >= bounds.maxX) {
+          sim.x = bounds.maxX - sim.radius;
+          sim.vx = -Math.abs(sim.vx);
+          hitEdge = true;
+        }
+        if (sim.y - sim.radius <= bounds.minY) {
+          sim.y = bounds.minY + sim.radius;
+          sim.vy = Math.abs(sim.vy);
+          hitEdge = true;
+        } else if (sim.y + sim.radius >= bounds.floorY) {
+          sim.y = bounds.floorY - sim.radius;
+          sim.vy = -Math.abs(sim.vy);
+          hitEdge = true;
+        }
+        if (hitEdge) {
+          bounces += 1;
+          points.push({ x: sim.x, y: sim.y });
+        }
+      }
+
+      if (bounces > maxBounces) {
+        break;
+      }
+    }
+
+    points.push({ x: sim.x, y: sim.y });
+    return {
+      points,
+      reboundPoints,
+      angledBounces,
+      hitThermopile,
+      isValidPath: false,
+      status,
+    };
+  },
+};
+
+/* --------------------------------------------------------------------------
+   7. Cooling Ember Energy-Source Mechanic & Pulse Interactions
    -------------------------------------------------------------------------- */
 
 const EMBER_STATES = Object.freeze({
@@ -1458,8 +1739,8 @@ class CoolingEmber {
 }
 
 /**
- * Angled reflective industrial bumper wall that deflects energy pulses using
- * exact rotated OBB normal reflection and upgrades pulses into valid heat-gradient pulses.
+ * Rotatable angled industrial bumper wall that redirects energy pulses using
+ * exact OBB normal reflection, recoil/ripple rebound animations, and drag handles.
  */
 class BumperWall {
   constructor(options) {
@@ -1470,23 +1751,77 @@ class BumperWall {
     this.cy = options.cy ?? ((options.y ?? 0) + this.height * 0.5);
     this.x = this.cx - this.width * 0.5;
     this.y = this.cy - this.height * 0.5;
-    this.angleDeg = options.angleDeg ?? 0;
-    this.angleRad = (this.angleDeg * Math.PI) / 180;
-    this.isAngled = Math.abs(this.angleDeg) >= 1;
+    this.label = options.label || "Angled Bumper";
+    this.defaultAngleDeg = options.angleDeg ?? 0;
+    this.setAngle(this.defaultAngleDeg);
+    this.reset();
+  }
+
+  reset() {
+    this.setAngle(this.defaultAngleDeg);
     this.hitFlash = 0;
+    this.recoilX = 0;
+    this.recoilY = 0;
+    this.reboundWaves = [];
+    this.isHovered = false;
+    this.isSelected = false;
+    this.isDragging = false;
   }
 
-  triggerHit() {
+  setAngle(deg) {
+    let wrapped = ((deg + 180) % 360 + 360) % 360 - 180;
+    if (wrapped === -180) wrapped = 180;
+    this.angleDeg = wrapped;
+    this.angleRad = (this.angleDeg * Math.PI) / 180;
+    this.isAngled = true;
+  }
+
+  rotateBy(deltaDeg) {
+    this.setAngle(this.angleDeg + deltaDeg);
+  }
+
+  /** Tests whether a logical pointer coordinate hits the bumper bar or its grab handles. */
+  containsPoint(px, py) {
+    const local = ReflectionUtils.worldToLocal(px, py, this.cx, this.cy, this.angleRad);
+    const padX = this.width * 0.5 + 18;
+    const padY = this.height * 0.5 + 16;
+    return Math.abs(local.x) <= padX && Math.abs(local.y) <= padY;
+  }
+
+  /** Triggers flash, physical recoil kick, and expanding shockwave ripple at contact point. */
+  triggerHit(contactX = this.cx, contactY = this.cy, nx = 0, ny = -1) {
     this.hitFlash = 1;
+    this.recoilX = -nx * 4.5;
+    this.recoilY = -ny * 4.5;
+    this.reboundWaves.push({
+      x: contactX,
+      y: contactY,
+      life: 0.36,
+      maxLife: 0.36,
+    });
   }
 
-  update(dt) {
+  update(dt, pointer = null) {
     if (this.hitFlash > 0) {
-      this.hitFlash = Math.max(0, this.hitFlash - dt * 3.5);
+      this.hitFlash = Math.max(0, this.hitFlash - dt * 3.2);
     }
+
+    // Spring recoil back smoothly to rest
+    const spring = Math.min(1, dt * 18);
+    this.recoilX += (0 - this.recoilX) * spring;
+    this.recoilY += (0 - this.recoilY) * spring;
+
+    for (let i = this.reboundWaves.length - 1; i >= 0; i -= 1) {
+      this.reboundWaves[i].life -= dt;
+      if (this.reboundWaves[i].life <= 0) {
+        this.reboundWaves.splice(i, 1);
+      }
+    }
+
+    this.isHovered = pointer && pointer.inside ? this.containsPoint(pointer.x, pointer.y) : false;
   }
 
-  draw(ctx, time) {
+  draw(ctx, time, showControls = false) {
     const C = CONFIG.COLORS;
     const glow = 0.5 + 0.5 * Math.sin(time * 4 + this.cx * 0.02);
     const flashBoost = this.hitFlash * 0.55;
@@ -1494,8 +1829,17 @@ class BumperWall {
     const hh = this.height * 0.5;
 
     ctx.save();
-    ctx.translate(this.cx, this.cy);
+    ctx.translate(this.cx + this.recoilX, this.cy + this.recoilY);
     ctx.rotate(this.angleRad);
+
+    // Subtle selection/hover outline halo
+    if (this.isHovered || this.isSelected || this.isDragging) {
+      ctx.strokeStyle = this.isDragging ? C.energyHot : C.grainBright;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(-hw - 7, -hh - 6, this.width + 14, this.height + 12);
+      ctx.setLineDash([]);
+    }
 
     // Metallic bumper mounting bracket & riveted body
     DrawUtils.rivetedPlate(ctx, -hw, -hh, this.width, this.height, C.metalMid, C.metalHighlight, C.metalOutline, 24);
@@ -1508,6 +1852,23 @@ class BumperWall {
     ctx.fillRect(-hw + 4, hh - 5, this.width - 8, 3.5);
     ctx.fillRect(-hw + 4, -hh + 1.5, this.width - 8, 3.5);
 
+    // Center brass pivot hub & end rotation handle knobs
+    ctx.fillStyle = this.isSelected || this.isDragging ? C.energyHot : C.grainBright;
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    [-hw + 2, hw - 2].forEach((hx) => {
+      ctx.beginPath();
+      ctx.arc(hx, 0, this.isHovered || this.isDragging ? 5.5 : 4, 0, Math.PI * 2);
+      ctx.fillStyle = this.isDragging ? C.energyHot : C.woodTrim;
+      ctx.fill();
+      ctx.stroke();
+    });
+
     if (this.hitFlash > 0) {
       ctx.strokeStyle = `rgba(255, 227, 156, ${this.hitFlash})`;
       ctx.lineWidth = 3;
@@ -1515,6 +1876,37 @@ class BumperWall {
     }
 
     ctx.restore();
+
+    // Expanding rebound shockwave ripples at contact coordinates
+    if (this.reboundWaves.length > 0) {
+      ctx.save();
+      for (const w of this.reboundWaves) {
+        const progress = 1 - w.life / w.maxLife;
+        const r = 8 + progress * 34;
+        const alpha = Math.max(0, w.life / w.maxLife);
+        ctx.strokeStyle = `rgba(255, 227, 156, ${alpha * 0.9})`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Angle readout & control hint when hovered, selected, or dragged
+    if (showControls && (this.isHovered || this.isSelected || this.isDragging)) {
+      const sign = this.angleDeg > 0 ? "+" : "";
+      const txt = `${sign}${Math.round(this.angleDeg)}°  [Q]/[E] or Drag`;
+      const bw = txt.length * 6.3 + 16;
+      const by = this.cy - 34;
+      ctx.save();
+      DrawUtils.outlinedRect(ctx, this.cx - bw * 0.5, by, bw, 19, C.hudBg, C.grainBright, 1.2);
+      ctx.fillStyle = C.grainBright;
+      ctx.font = "700 10px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(txt, this.cx, by + 13);
+      ctx.restore();
+    }
   }
 }
 
@@ -1832,7 +2224,7 @@ class Thermopile {
 
     // 6. Alignment control hint when selected, hovered, or player nearby
     if (showControls && (this.isHovered || this.isSelected || this.isPlayerNear)) {
-      const hint = "Drag/Wheel or [Q]/[C] Align";
+      const hint = "Drag/Wheel or [Z]/[C] Align";
       const hw = hint.length * 6.2 + 16;
       const hy = this.bottom + 8;
       DrawUtils.outlinedRect(ctx, cx - hw * 0.5, hy, hw, 19, C.hudBg, C.grainBright, 1.2);
@@ -1871,15 +2263,16 @@ class EnergyPulse {
     this.vx = options.vx * this.speed;
     this.vy = options.vy * this.speed;
     this.radius = options.radius ?? 9;
-    this.life = options.life ?? 4.8;
+    this.life = options.life ?? 5.2;
     this.maxLife = this.life;
     this.bounces = 0;
     this.angledReboundCount = 0; // Must reach >= 1 from an angled BumperWall to charge Thermopiles
-    this.maxBounces = options.maxBounces ?? 6;
+    this.maxBounces = options.maxBounces ?? 8;
     this.alive = true;
 
     this.trail = [{ x: this.x, y: this.y }];
-    this.maxTrailLength = 28;
+    this.reboundNodes = [];
+    this.maxTrailLength = 34;
   }
 
   get isValidHeatGradient() {
@@ -1887,7 +2280,7 @@ class EnergyPulse {
   }
 
   /**
-   * Moves pulse, checks angled BumperWalls, Thermopile arrays, and hall bounds,
+   * Moves pulse, checks angled BumperWalls, Thermopile arrays, and solid walls,
    * and updates trail + particle sparks.
    */
   update(dt, bumperWalls, thermopiles, wallSolids, bounds, audio = null, onParticles = null) {
@@ -1899,7 +2292,7 @@ class EnergyPulse {
       return;
     }
 
-    const steps = 2;
+    const steps = 4;
     const subDt = dt / steps;
 
     for (let s = 0; s < steps; s += 1) {
@@ -1926,29 +2319,31 @@ class EnergyPulse {
         }
       }
 
-      // 2) Check angled BumperWall reflections (upgrades pulse to valid heat-gradient)
+      // 2) Check angled BumperWall reflections (reusable ReflectionUtils)
       let bounced = false;
       for (const bumper of bumperWalls) {
-        if (this._reflectFromRotatedBumper(bumper)) {
-          bumper.triggerHit();
+        const res = ReflectionUtils.reflectCircleFromOBB(this, bumper);
+        if (res.hit) {
+          bumper.triggerHit(res.contactX, res.contactY, res.nx, res.ny);
           this.bounces += 1;
-          if (bumper.isAngled) {
-            this.angledReboundCount += 1;
-          }
+          this.angledReboundCount += 1;
           this.life = Math.min(this.maxLife, this.life + 0.55);
+          this.trail.push({ x: res.contactX, y: res.contactY });
+          this.reboundNodes.push({ x: res.contactX, y: res.contactY, life: 0.45 });
           bounced = true;
-          if (audio) audio.playBumperHit();
-          if (onParticles) onParticles(this.x, this.y, 12, this.isValidHeatGradient);
+          if (audio) audio.playBumperHit(this.angledReboundCount);
+          if (onParticles) onParticles(res.contactX, res.contactY, 12, true);
           break;
         }
       }
 
-      // 3) Check solid silo walls & outer hall boundaries (do NOT count as angled bumper rebounds)
+      // 3) Check solid silo walls & outer hall boundaries (pulses never pass through solid walls)
       if (!bounced) {
         for (const wall of wallSolids) {
           if (wall.kind === "ground") continue;
-          if (this._reflectFromRect(prevX, prevY, wall)) {
+          if (ReflectionUtils.reflectCircleFromAABB(this, prevX, prevY, wall)) {
             this.bounces += 1;
+            this.trail.push({ x: this.x, y: this.y });
             bounced = true;
             if (onParticles) onParticles(this.x, this.y, 6, false);
             break;
@@ -1957,23 +2352,28 @@ class EnergyPulse {
       }
 
       if (!bounced) {
+        let hitBoundary = false;
         if (this.x - this.radius <= bounds.minX) {
           this.x = bounds.minX + this.radius;
           this.vx = Math.abs(this.vx);
-          this.bounces += 1;
+          hitBoundary = true;
         } else if (this.x + this.radius >= bounds.maxX) {
           this.x = bounds.maxX - this.radius;
           this.vx = -Math.abs(this.vx);
-          this.bounces += 1;
+          hitBoundary = true;
         }
         if (this.y - this.radius <= bounds.minY) {
           this.y = bounds.minY + this.radius;
           this.vy = Math.abs(this.vy);
-          this.bounces += 1;
+          hitBoundary = true;
         } else if (this.y + this.radius >= bounds.floorY) {
           this.y = bounds.floorY - this.radius;
           this.vy = -Math.abs(this.vy);
+          hitBoundary = true;
+        }
+        if (hitBoundary) {
           this.bounces += 1;
+          this.trail.push({ x: this.x, y: this.y });
         }
       }
 
@@ -1981,6 +2381,13 @@ class EnergyPulse {
         this.alive = false;
         if (onParticles) onParticles(this.x, this.y, 8, false);
         break;
+      }
+    }
+
+    for (let i = this.reboundNodes.length - 1; i >= 0; i -= 1) {
+      this.reboundNodes[i].life -= dt;
+      if (this.reboundNodes[i].life <= 0) {
+        this.reboundNodes.splice(i, 1);
       }
     }
 
@@ -1998,108 +2405,6 @@ class EnergyPulse {
     const cx = Math.max(rect.left, Math.min(rect.right, this.x));
     const cy = Math.max(rect.top, Math.min(rect.bottom, this.y));
     return Math.hypot(this.x - cx, this.y - cy) <= this.radius;
-  }
-
-  /**
-   * Exact specular reflection off a rotated BumperWall using local OBB coordinates.
-   */
-  _reflectFromRotatedBumper(bumper) {
-    const cos = Math.cos(-bumper.angleRad);
-    const sin = Math.sin(-bumper.angleRad);
-    const dx = this.x - bumper.cx;
-    const dy = this.y - bumper.cy;
-
-    // Transform pulse center and velocity into bumper-local space
-    const lx = cos * dx - sin * dy;
-    const ly = sin * dx + cos * dy;
-    const hw = bumper.width * 0.5;
-    const hh = bumper.height * 0.5;
-
-    const closestX = Math.max(-hw, Math.min(hw, lx));
-    const closestY = Math.max(-hh, Math.min(hh, ly));
-    const distX = lx - closestX;
-    const distY = ly - closestY;
-    const dist = Math.hypot(distX, distY);
-
-    if (dist > this.radius) {
-      return false;
-    }
-
-    let nx = 0;
-    let ny = -1;
-    if (dist > 0.0001) {
-      nx = distX / dist;
-      ny = distY / dist;
-    } else {
-      // Fallback if center is inside OBB
-      const penX = hw - Math.abs(lx);
-      const penY = hh - Math.abs(ly);
-      if (penX < penY) {
-        nx = lx >= 0 ? 1 : -1;
-        ny = 0;
-      } else {
-        nx = 0;
-        ny = ly >= 0 ? 1 : -1;
-      }
-    }
-
-    const lvx = cos * this.vx - sin * this.vy;
-    const lvy = sin * this.vx + cos * this.vy;
-    const dot = lvx * nx + lvy * ny;
-
-    // Reflect only if moving toward the surface normal
-    let rvx = lvx;
-    let rvy = lvy;
-    if (dot < 0) {
-      rvx = lvx - 2 * dot * nx;
-      rvy = lvy - 2 * dot * ny;
-    }
-
-    // Push pulse cleanly outside bumper surface in local space
-    const outLx = closestX + nx * (this.radius + 1);
-    const outLy = closestY + ny * (this.radius + 1);
-
-    // Transform back to world space
-    const wCos = Math.cos(bumper.angleRad);
-    const wSin = Math.sin(bumper.angleRad);
-    this.x = bumper.cx + (wCos * outLx - wSin * outLy);
-    this.y = bumper.cy + (wSin * outLx + wCos * outLy);
-    this.vx = wCos * rvx - wSin * rvy;
-    this.vy = wSin * rvx + wCos * rvy;
-
-    return true;
-  }
-
-  _reflectFromRect(prevX, prevY, rect) {
-    if (!this._circleIntersectsRect(rect)) {
-      return false;
-    }
-
-    const fromLeft = prevX <= rect.left;
-    const fromRight = prevX >= rect.right;
-    const fromTop = prevY <= rect.top;
-    const fromBottom = prevY >= rect.bottom;
-
-    if (fromLeft || fromRight) {
-      this.vx = fromLeft ? -Math.abs(this.vx) : Math.abs(this.vx);
-      this.x = fromLeft ? rect.left - this.radius : rect.right + this.radius;
-    } else if (fromTop || fromBottom) {
-      this.vy = fromTop ? -Math.abs(this.vy) : Math.abs(this.vy);
-      this.y = fromTop ? rect.top - this.radius : rect.bottom + this.radius;
-    } else {
-      const dLeft = Math.abs(this.x - rect.left);
-      const dRight = Math.abs(rect.right - this.x);
-      const dTop = Math.abs(this.y - rect.top);
-      const dBottom = Math.abs(rect.bottom - this.y);
-      const m = Math.min(dLeft, dRight, dTop, dBottom);
-      if (m === dLeft || m === dRight) {
-        this.vx *= -1;
-      } else {
-        this.vy *= -1;
-      }
-    }
-
-    return true;
   }
 
   /**
@@ -2140,6 +2445,15 @@ class EnergyPulse {
       }
     }
 
+    // Rebound flash nodes along the trail
+    for (const rn of this.reboundNodes) {
+      const a = Math.max(0, rn.life / 0.45);
+      ctx.fillStyle = `rgba(255, 244, 200, ${a * 0.9})`;
+      ctx.beginPath();
+      ctx.arc(rn.x, rn.y, 4 + (1 - a) * 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     const haloR = valid ? this.radius * 2.6 : this.radius * 1.7;
     const halo = ctx.createRadialGradient(this.x, this.y, 2, this.x, this.y, haloR);
     halo.addColorStop(0, valid ? "rgba(255, 244, 200, 0.96)" : "rgba(243, 197, 86, 0.68)");
@@ -2163,7 +2477,7 @@ class EnergyPulse {
 }
 
 /* --------------------------------------------------------------------------
-   7. Game State Initialization
+   8. Game State Initialization
    -------------------------------------------------------------------------- */
 
 /**
@@ -3112,11 +3426,12 @@ class EnvironmentScene {
     ];
 
     this.bumperWalls = [
-      new BumperWall({ cx: 262, cy: 186, width: 96, height: 18, angleDeg: 38 }),
-      new BumperWall({ cx: 468, cy: 136, width: 120, height: 18, angleDeg: -18 }),
-      new BumperWall({ cx: 640, cy: 168, width: 96, height: 18, angleDeg: 22 }),
-      new BumperWall({ cx: 812, cy: 136, width: 120, height: 18, angleDeg: 18 }),
-      new BumperWall({ cx: 1012, cy: 204, width: 96, height: 18, angleDeg: -38 }),
+      new BumperWall({ cx: 262, cy: 186, width: 102, height: 18, angleDeg: 38, label: "West Silo Bumper" }),
+      new BumperWall({ cx: 458, cy: 266, width: 104, height: 18, angleDeg: -32, label: "Mid-Left Bumper" }),
+      new BumperWall({ cx: 468, cy: 136, width: 118, height: 18, angleDeg: -18, label: "Ceiling Left Bumper" }),
+      new BumperWall({ cx: 640, cy: 168, width: 98, height: 18, angleDeg: 22, label: "Mid-Hall Bumper" }),
+      new BumperWall({ cx: 812, cy: 136, width: 118, height: 18, angleDeg: 18, label: "Ceiling Right Bumper" }),
+      new BumperWall({ cx: 1012, cy: 204, width: 102, height: 18, angleDeg: -38, label: "East Silo Bumper" }),
     ];
 
     this.thermopiles = [
@@ -3125,23 +3440,30 @@ class EnvironmentScene {
       new Thermopile({ cx: 1044, cy: 492, label: "Silo-02 Chute Array", alignmentDeg: -130 }),
     ];
 
+    this.selectedBumperIndex = 1; // Mid-Left Bumper ready for Q/E rotation out of the box
+    this.draggingBumperIndex = -1;
+    this.bumperDragOffsetDeg = 0;
     this.selectedThermopileIndex = -1;
     this.draggingThermopileIndex = -1;
     this.energyPulses = [];
     this.fadingTrails = [];
     this.energySparks = [];
+    this.activePathPreview = null;
   }
 
   /** Resets interactive energy objects for a fresh level run. */
   resetEnergyMechanics() {
     this.embers.forEach((e) => e.reset());
-    this.bumperWalls.forEach((b) => { b.hitFlash = 0; });
+    this.bumperWalls.forEach((b) => b.reset());
     this.thermopiles.forEach((t) => t.reset());
+    this.selectedBumperIndex = 1;
+    this.draggingBumperIndex = -1;
     this.selectedThermopileIndex = -1;
     this.draggingThermopileIndex = -1;
     this.energyPulses = [];
     this.fadingTrails = [];
     this.energySparks = [];
+    this.activePathPreview = null;
   }
 
   /** Spawns orange spark particles when pulses bounce or charge thermopiles. */
@@ -3162,53 +3484,112 @@ class EnvironmentScene {
   }
 
   /**
-   * Handles mouse & keyboard alignment adjustments across all Thermopile arrays.
+   * Handles mouse dragging & keyboard Q/E rotation for BumperWalls,
+   * plus mouse/keyboard alignment for Thermopile arrays.
    */
-  handleThermopileControls(dt, input, player, audio = null) {
+  handleEnergyControls(dt, input, player, bounds, audio = null) {
     const ptr = input.pointer;
 
-    // 1) Mouse click / drag / wheel interaction on any Thermopile
+    // 1) Mouse press: prioritize rotatable BumperWalls, then Thermopile intake dials
     if (ptr.justPressed) {
-      let clickedIdx = -1;
-      for (let i = 0; i < this.thermopiles.length; i += 1) {
-        if (this.thermopiles[i].containsPoint(ptr.x, ptr.y)) {
-          clickedIdx = i;
+      let bumperIdx = -1;
+      for (let i = 0; i < this.bumperWalls.length; i += 1) {
+        if (this.bumperWalls[i].containsPoint(ptr.x, ptr.y)) {
+          bumperIdx = i;
           break;
         }
       }
-      if (clickedIdx !== -1) {
-        this.selectedThermopileIndex = clickedIdx;
-        this.draggingThermopileIndex = clickedIdx;
-        this.thermopiles[clickedIdx].aimAtPoint(ptr.x, ptr.y);
+
+      if (bumperIdx !== -1) {
+        const b = this.bumperWalls[bumperIdx];
+        this.selectedBumperIndex = bumperIdx;
+        this.draggingBumperIndex = bumperIdx;
+        b.isDragging = true;
+        const grabAngleDeg = (Math.atan2(ptr.y - b.cy, ptr.x - b.cx) * 180) / Math.PI;
+        this.bumperDragOffsetDeg = b.angleDeg - grabAngleDeg;
         if (audio) audio.playAlignTick();
       } else {
-        this.draggingThermopileIndex = -1;
+        let tpIdx = -1;
+        for (let i = 0; i < this.thermopiles.length; i += 1) {
+          if (this.thermopiles[i].containsPoint(ptr.x, ptr.y)) {
+            tpIdx = i;
+            break;
+          }
+        }
+        if (tpIdx !== -1) {
+          this.selectedThermopileIndex = tpIdx;
+          this.draggingThermopileIndex = tpIdx;
+          this.thermopiles[tpIdx].aimAtPoint(ptr.x, ptr.y);
+          if (audio) audio.playAlignTick();
+        } else {
+          this.draggingThermopileIndex = -1;
+        }
       }
     }
 
-    if (ptr.down && this.draggingThermopileIndex !== -1) {
+    // Active mouse dragging updates bumper angle smoothly without 180-deg flip
+    if (ptr.down && this.draggingBumperIndex !== -1) {
+      const b = this.bumperWalls[this.draggingBumperIndex];
+      const pointerDeg = (Math.atan2(ptr.y - b.cy, ptr.x - b.cx) * 180) / Math.PI;
+      b.setAngle(pointerDeg + this.bumperDragOffsetDeg);
+    } else if (ptr.down && this.draggingThermopileIndex !== -1) {
       this.thermopiles[this.draggingThermopileIndex].aimAtPoint(ptr.x, ptr.y);
     }
+
     if (ptr.justReleased) {
+      if (this.draggingBumperIndex !== -1) {
+        this.bumperWalls[this.draggingBumperIndex].isDragging = false;
+      }
+      this.draggingBumperIndex = -1;
       this.draggingThermopileIndex = -1;
     }
 
+    // Mouse wheel rotation on hovered bumper wall or thermopile
     if (ptr.wheelDelta !== 0) {
-      const hoverIdx = this.thermopiles.findIndex((t) => t.containsPoint(ptr.x, ptr.y));
-      const targetIdx = hoverIdx !== -1 ? hoverIdx : this.selectedThermopileIndex;
-      if (targetIdx !== -1) {
-        this.selectedThermopileIndex = targetIdx;
-        this.thermopiles[targetIdx].rotateAlignment(ptr.wheelDelta * 10);
+      const hoverBumper = this.bumperWalls.findIndex((b) => b.containsPoint(ptr.x, ptr.y));
+      if (hoverBumper !== -1) {
+        this.selectedBumperIndex = hoverBumper;
+        this.bumperWalls[hoverBumper].rotateBy(ptr.wheelDelta * 6);
         if (audio) audio.playAlignTick();
+      } else {
+        const hoverTp = this.thermopiles.findIndex((t) => t.containsPoint(ptr.x, ptr.y));
+        const targetTp = hoverTp !== -1 ? hoverTp : this.selectedThermopileIndex;
+        if (targetTp !== -1) {
+          this.selectedThermopileIndex = targetTp;
+          this.thermopiles[targetTp].rotateAlignment(ptr.wheelDelta * 10);
+          if (audio) audio.playAlignTick();
+        }
       }
     }
 
-    // 2) Keyboard quick-select (1, 2, 3) or auto-target nearest Thermopile within player reach
+    // 2) Keyboard selection: Tab cycles BumperWalls; 1-3 selects Thermopiles
+    if (input.wasPressed("Tab") && this.bumperWalls.length > 0) {
+      this.selectedBumperIndex = (this.selectedBumperIndex + 1) % this.bumperWalls.length;
+      if (audio) audio.playAlignTick();
+    }
     if (input.wasPressed("Digit1") && this.thermopiles[0]) this.selectedThermopileIndex = 0;
     if (input.wasPressed("Digit2") && this.thermopiles[1]) this.selectedThermopileIndex = 1;
     if (input.wasPressed("Digit3") && this.thermopiles[2]) this.selectedThermopileIndex = 2;
 
-    let activeIdx = -1;
+    // Sync selection highlights
+    this.bumperWalls.forEach((b, idx) => {
+      b.isSelected = idx === this.selectedBumperIndex;
+    });
+
+    // Keyboard BumperWall rotation: Q (CCW) and E (CW when not activating a nearby CoolingEmber)
+    const nearEmber = this.embers.some((e) => e.isPlayerNear);
+    if (this.selectedBumperIndex >= 0 && this.selectedBumperIndex < this.bumperWalls.length) {
+      const rotSpeed = 110;
+      let bumperRot = 0;
+      if (input.isDown("KeyQ")) bumperRot -= 1;
+      if (input.isDown("KeyE") && !nearEmber) bumperRot += 1;
+      if (bumperRot !== 0) {
+        this.bumperWalls[this.selectedBumperIndex].rotateBy(bumperRot * rotSpeed * dt);
+      }
+    }
+
+    // Keyboard Thermopile alignment: [Z]/[BracketLeft] CCW, [C]/[BracketRight] CW
+    let activeTpIdx = -1;
     let bestDist = Infinity;
     if (player) {
       for (let i = 0; i < this.thermopiles.length; i += 1) {
@@ -3216,28 +3597,51 @@ class EnvironmentScene {
         const d = Math.hypot(player.x - tp.cx, player.centerY - tp.cy);
         if (d <= tp.interactRadius && d < bestDist) {
           bestDist = d;
-          activeIdx = i;
+          activeTpIdx = i;
         }
       }
     }
-    if (activeIdx === -1) {
-      activeIdx = this.selectedThermopileIndex;
+    if (activeTpIdx === -1) {
+      activeTpIdx = this.selectedThermopileIndex;
     }
 
-    // Sync selection outline
     this.thermopiles.forEach((tp, idx) => {
-      tp.isSelected = idx === activeIdx;
+      tp.isSelected = idx === activeTpIdx;
     });
 
-    // Keyboard rotation: [Q] / [BracketLeft] CCW, [C] / [BracketRight] CW
-    if (activeIdx !== -1) {
+    if (activeTpIdx !== -1) {
       const rotSpeed = 125;
-      let rotDir = 0;
-      if (input.isDown("KeyQ") || input.isDown("BracketLeft")) rotDir -= 1;
-      if (input.isDown("KeyC") || input.isDown("BracketRight")) rotDir += 1;
-      if (rotDir !== 0) {
-        this.thermopiles[activeIdx].rotateAlignment(rotDir * rotSpeed * dt);
+      let tpRot = 0;
+      if (input.isDown("KeyZ") || input.isDown("BracketLeft")) tpRot -= 1;
+      if (input.isDown("KeyC") || input.isDown("BracketRight")) tpRot += 1;
+      if (tpRot !== 0) {
+        this.thermopiles[activeTpIdx].rotateAlignment(tpRot * rotSpeed * dt);
       }
+    }
+
+    // 3) Compute live energy path preview when near a ready CoolingEmber or adjusting a BumperWall
+    const previewEmber =
+      this.embers.find((e) => e.isPlayerNear && e.state === EMBER_STATES.READY) ||
+      (this.draggingBumperIndex !== -1 || input.isDown("KeyQ") || (input.isDown("KeyE") && !nearEmber)
+        ? this.embers[0]
+        : null);
+
+    if (previewEmber && bounds) {
+      const dirX = previewEmber.aimDirX * 0.78;
+      const dirY = previewEmber.aimY;
+      this.activePathPreview = ReflectionUtils.traceEnergyPath(
+        previewEmber.orbX,
+        previewEmber.orbY,
+        dirX,
+        dirY,
+        this.bumperWalls,
+        this.thermopiles,
+        this.colliders.solids,
+        bounds,
+        5
+      );
+    } else {
+      this.activePathPreview = null;
     }
   }
 
@@ -3379,7 +3783,7 @@ class EnvironmentScene {
 
     // Update cooling embers, angled bumper walls, thermopiles, pulses, trails, and spark bursts
     this.embers.forEach((ember) => ember.update(dt, player));
-    this.bumperWalls.forEach((bumper) => bumper.update(dt));
+    this.bumperWalls.forEach((bumper) => bumper.update(dt, pointer));
     this.thermopiles.forEach((tp) => tp.update(dt, player, pointer));
 
     if (bounds) {
@@ -3441,8 +3845,11 @@ class EnvironmentScene {
     // Main foreground architecture & gameplay deck
     this._drawMainStructure(ctx, time);
 
-    // Bumper walls, Silo-Chute Thermopiles, Cooling Embers, Pulses & Energy Trails
-    this.bumperWalls.forEach((bumper) => bumper.draw(ctx, time));
+    // Live valid/invalid path preview, Bumper walls, Thermopiles, Embers & Pulses
+    if (state.mode === GAME_STATES.PLAYING && this.activePathPreview) {
+      this._drawPathPreview(ctx, this.activePathPreview, time);
+    }
+    this.bumperWalls.forEach((bumper) => bumper.draw(ctx, time, state.mode === GAME_STATES.PLAYING));
     this.thermopiles.forEach((tp) => tp.draw(ctx, time, state.mode === GAME_STATES.PLAYING));
     this.embers.forEach((ember) => ember.draw(ctx, state.mode === GAME_STATES.PLAYING));
     this._drawFadingTrails(ctx);
@@ -3456,6 +3863,59 @@ class EnvironmentScene {
 
     // Subtle foreground girder corners framing the elevator hall
     this._drawForegroundFrame(ctx);
+  }
+
+  /** Renders live valid vs invalid energy path preview with rebound node markers. */
+  _drawPathPreview(ctx, preview, time) {
+    const pts = preview.points;
+    if (!pts || pts.length < 2) return;
+
+    const isValid = preview.isValidPath;
+    const isDirectInvalid = preview.status === "direct_invalid";
+    const strokeColor = isValid
+      ? "rgba(255, 224, 130, 0.72)"
+      : isDirectInvalid
+        ? "rgba(255, 96, 72, 0.78)"
+        : "rgba(255, 165, 72, 0.34)";
+
+    ctx.save();
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = isValid || isDirectInvalid ? 2.4 : 1.6;
+    ctx.setLineDash([8, 7]);
+    ctx.lineDashOffset = -(time * 55);
+
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i += 1) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Rebound markers at each angled bumper bounce
+    preview.reboundPoints.forEach((rp) => {
+      ctx.fillStyle = isValid ? "#ffe39c" : "#ff9d3b";
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Clear path status tag at endpoint
+    if (isValid || isDirectInvalid) {
+      const end = pts[pts.length - 1];
+      const msg = isValid
+        ? `VALID PATH (${preview.angledBounces}x REBOUND)`
+        : "INVALID DIRECT PATH — NEEDS BUMPER REBOUND";
+      const w = msg.length * 6.3 + 16;
+      const ty = Math.max(120, end.y - 48);
+      DrawUtils.outlinedRect(ctx, end.x - w * 0.5, ty, w, 19, CONFIG.COLORS.hudBg, strokeColor, 1.3);
+      ctx.fillStyle = isValid ? "#ffe39c" : "#ff8c69";
+      ctx.font = "700 10px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(msg, end.x, ty + 13);
+    }
+
+    ctx.restore();
   }
 
   _drawFadingTrails(ctx) {
@@ -3819,10 +4279,12 @@ class Renderer {
     // Layered industrial grain elevator world
     this.scene.draw(ctx, state);
 
-    // Update canvas cursor when hovering interactive thermopiles
+    // Update canvas cursor when hovering interactive bumper walls or thermopiles
     if (state.mode === GAME_STATES.PLAYING) {
-      const hoveringTp = this.scene.thermopiles.some((t) => t.isHovered);
-      this.canvas.style.cursor = hoveringTp ? "pointer" : "default";
+      const hovering =
+        this.scene.bumperWalls.some((b) => b.isHovered || b.isDragging) ||
+        this.scene.thermopiles.some((t) => t.isHovered);
+      this.canvas.style.cursor = hovering ? "pointer" : "default";
     } else {
       this.canvas.style.cursor = "default";
     }
@@ -3861,8 +4323,8 @@ class Renderer {
     const status = this.scene.getEnergyStatus();
     const label =
       status.chargedArrays === status.totalArrays
-        ? "All Thermopiles 100% Charged! Press [E] to Complete Level"
-        : "Press [E] to Stabilize Core & Complete Level";
+        ? "All Thermopiles 100% Charged! Press [F] to Complete Level"
+        : "Press [F] to Stabilize Core & Complete Level";
     const boxW = label.length * 7.2 + 28;
 
     ctx.save();
@@ -4447,17 +4909,17 @@ class Game {
       this.audio
     );
 
-    // Mouse & keyboard Thermopile alignment adjustments
-    this.scene.handleThermopileControls(dt, this.input, this.state.player, this.audio);
+    // Mouse drag & keyboard Q/E bumper-wall rotation + thermopile alignment
+    this.scene.handleEnergyControls(dt, this.input, this.state.player, playBounds, this.audio);
 
-    // Interactive [E]: Activate nearby Cooling Ember first, otherwise stabilize Central Core
+    // Interactive [E]: Activate nearby Cooling Ember; [F]: Stabilize Central Core
     if (this.input.wasPressed("KeyE")) {
-      const emberResult = this.scene.tryActivateNearbyEmber(this.state.player, this.audio);
-      if (!emberResult) {
-        const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.centerY - 460);
-        if (distToCore <= 140) {
-          this.completeCurrentLevel();
-        }
+      this.scene.tryActivateNearbyEmber(this.state.player, this.audio);
+    }
+    if (this.input.wasPressed("KeyF")) {
+      const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.centerY - 460);
+      if (distToCore <= 140) {
+        this.completeCurrentLevel();
       }
     }
 

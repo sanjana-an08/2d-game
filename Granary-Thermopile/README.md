@@ -35,7 +35,10 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
 - **Cooling Ember & Silo-Chute Thermopile System (`CoolingEmber`, `EnergyPulse`, `BumperWall`, `Thermopile`)**:
   - **Cooling Embers**: Glowing orange ember sources with status rings, interactive `[E]` activation, spark particles, and visible energy trails.
   - **Silo-Chute Thermopiles**: Multiple reusable `Thermopile` arrays positioned along silo chutes and the central elevator shaft with `inactive`, `charging`, and `fully_charged` states, individual charging percentages (`0%`–`100%`), glowing charge animations, and keyboard (`Q`/`C`, `1`–`3`) + mouse (click/drag/wheel) alignment controls.
-  - **Angled Bumper Rebound Rule**: Direct ember pulses never activate a thermopile; pulses must rebound from at least one angled `BumperWall` to become valid heat-gradient energy pulses.
+  - **Angled Bumper Wall Reflection System (`ReflectionUtils` & `BumperWall`)**:
+  - Rotatable angled bumper walls controlled via **Q** / **E** (with **Tab** to cycle) or direct **mouse dragging** / scroll wheel.
+  - Specular normal reflection (`ReflectionUtils.reflectCircleFromOBB`) supporting multiple successive rebounds, recoil/ripple rebound animations, glowing energy trails, and live valid/invalid path tracing (`ReflectionUtils.traceEnergyPath`).
+  - Solid walls (`ReflectionUtils.reflectCircleFromAABB`) block and reflect energy without counting as angled bumper rebounds; direct ember pulses never charge thermopiles.
 - **Settings & Audio**: Adjustable master volume, UI/movement sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
 
 ## Controls
@@ -43,7 +46,9 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
 - `A` `D` or `Left` `Right` Arrows: Move Left / Right
 - `W` / `Up` Arrow / `Space`: Jump
 - `S` / `Down` Arrow: Drop Through Terraced Platform
-- `E` (near Cooling Ember or Central Core): Activate Ember / Stabilize Core
-- `Q` / `C` (or `1`–`3` + Mouse Drag / Wheel): Align Thermopile Intake Angle
+- `E` (near Cooling Ember): Activate Ember & Launch Energy Pulse
+- `Q` / `E` (or `Tab` + Mouse Drag / Wheel): Select & Rotate Angled Bumper Walls
+- `Z` / `C` (or `1`–`3` + Mouse Drag / Wheel): Align Thermopile Intake Angle
+- `F` (near Central Core): Stabilize Core & Complete Level
 - `P` or `Esc`: Pause / Return to Menu
 - `` ` `` (Backquote): Toggle Debug Telemetry Overlay
