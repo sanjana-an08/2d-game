@@ -32,6 +32,7 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
   - Only Level 1 starts unlocked; completing each level unlocks the next sequential level (persisted in `localStorage`).
 - **Player Character (`Player`)**: 2D industrial explorer wearing a safety helmet with headlamp, denim coveralls over a work shirt, steel-toed boots, and a utility backpack; features smooth horizontal acceleration/deceleration, gravity, responsive jumping (coyote time & jump buffering), and idle/walk/jump/land animations.
 - **Platform & Collision System (`CollisionUtils` & `EnvironmentScene.getColliders()`)**: Separated-axis AABB, one-way platform, sloped grain chute, and platform edge detection across solid ground (`Main Granary Floor`), industrial walls (outer hall walls, ceiling truss, `Silo-01`, `Silo-02`), terraced storage floors, elevated conveyor/pedestal platforms, and sloped grain chutes.
+- **Cooling Ember Energy Mechanic (`CoolingEmber`, `EnergyPulse`, `BumperWall`, `ThermopileArray`)**: Animated glowing orange Cooling Embers with status rings, interactive `[E]` activation, directional aim preview, glowing pulse projectiles with tapered energy trails and spark bursts, reflective bumper walls, and chargeable Thermopile Arrays.
 - **Settings & Audio**: Adjustable master volume, UI/movement sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
 
 ## Controls

@@ -1,19 +1,20 @@
 /**
- * Granary Thermopile - Industrial Grain Elevator, Menu, Player & Collisions
+ * Granary Thermopile - Industrial Grain Elevator, Menu, Player & Cooling Embers
  * ============================================================================
  * Core architecture:
  *   1. CONFIG, PALETTE, LEVELS & GAME_STATES : Constants, palette, 7 levels.
- *   2. AudioFeedback                         : Synthesized UI & movement audio.
+ *   2. AudioFeedback                         : Synthesized UI, jump & energy audio.
  *   3. InputManager                          : Keyboard input tracking.
  *   4. CollisionUtils                        : Reusable AABB, one-way, slope & edge physics.
  *   5. Player                                : Industrial explorer & physics.
- *   6. GameState                             : State, progress & settings.
- *   7. DrawUtils                             : Cartoon/pixel Canvas helpers.
- *   8. Environment Objects                   : Silos, platforms, chutes, belts.
- *   9. EnvironmentScene                      : Multi-layer grain elevator & colliders.
- *  10. Renderer                              : HiDPI canvas scaling & HUD.
- *  11. MenuController                        : Main menu & sub-screen router.
- *  12. Game                                  : requestAnimationFrame() loop.
+ *   6. CoolingEmber & Energy System          : CoolingEmber, EnergyPulse, BumperWall, ThermopileArray.
+ *   7. GameState                             : State, progress & settings.
+ *   8. DrawUtils                             : Cartoon/pixel Canvas helpers.
+ *   9. Environment Objects                   : Silos, platforms, chutes, belts.
+ *  10. EnvironmentScene                      : Multi-layer grain elevator & colliders.
+ *  11. Renderer                              : HiDPI canvas scaling & HUD.
+ *  12. MenuController                        : Main menu & sub-screen router.
+ *  13. Game                                  : requestAnimationFrame() loop.
  */
 
 "use strict";
@@ -209,6 +210,20 @@ class AudioFeedback {
 
   playLand() {
     this._playTone(130, 0.07, "sine", 0.055, 78);
+  }
+
+  playEmberActivate() {
+    this._playTone(320, 0.16, "triangle", 0.1, 640);
+    setTimeout(() => this._playTone(540, 0.14, "sine", 0.08, 760), 45);
+  }
+
+  playBumperHit() {
+    this._playTone(580, 0.09, "sine", 0.085, 860);
+  }
+
+  playArrayCharge() {
+    this._playTone(420, 0.18, "triangle", 0.11, 840);
+    setTimeout(() => this._playTone(720, 0.22, "sine", 0.09, 1080), 80);
   }
 }
 
@@ -1075,7 +1090,668 @@ class Player {
  * Holds all mutable runtime state for Granary Thermopile.
  */
 /* --------------------------------------------------------------------------
-   5. Game State Initialization
+   6. Cooling Ember Energy-Source Mechanic & Pulse Interactions
+   -------------------------------------------------------------------------- */
+
+const EMBER_STATES = Object.freeze({
+  READY: "ready",
+  ACTIVE: "active",
+  COOLDOWN: "cooldown",
+});
+
+/**
+ * Glowing orange Cooling Ember energy source mounted across the granary.
+ * Player proximity + [E] triggers activation, releasing an EnergyPulse.
+ */
+class CoolingEmber {
+  /**
+   * @param {object} options
+   * @param {number} options.x - Pedestal base X.
+   * @param {number} options.y - Pedestal base Y (surface top).
+   * @param {string} [options.label]
+   * @param {number} [options.cooldownDuration]
+   * @param {number} [options.aimY] - Vertical aim component (negative = upward).
+   */
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.orbOffsetY = -26;
+    this.radius = 13;
+    this.activationRadius = 72;
+    this.label = options.label || "Cooling Ember";
+    this.cooldownDuration = options.cooldownDuration ?? 3.5;
+    this.aimY = options.aimY ?? -0.66;
+
+    this.phase = options.phase ?? Math.random() * Math.PI * 2;
+    this.reset();
+  }
+
+  reset() {
+    this.state = EMBER_STATES.READY;
+    this.activeTimer = 0;
+    this.cooldownTimer = 0;
+    this.activationCount = 0;
+    this.pulseRing = 0;
+    this.isPlayerNear = false;
+    this.aimDirX = 1;
+    this.sparks = [];
+  }
+
+  get orbX() {
+    return this.x;
+  }
+
+  get orbY() {
+    return this.y + this.orbOffsetY + Math.sin(this.phase) * 3.2;
+  }
+
+  get statusProgress() {
+    if (this.state === EMBER_STATES.READY) return 1;
+    if (this.state === EMBER_STATES.ACTIVE) return 1;
+    return Math.max(0, Math.min(1, 1 - this.cooldownTimer / this.cooldownDuration));
+  }
+
+  /**
+   * Updates animated glow, timers, ambient ember sparks, and player proximity.
+   */
+  update(dt, player) {
+    this.phase += dt * 3.4;
+
+    if (this.pulseRing > 0) {
+      this.pulseRing = Math.max(0, this.pulseRing - dt * 2.2);
+    }
+
+    if (this.state === EMBER_STATES.ACTIVE) {
+      this.activeTimer -= dt;
+      if (this.activeTimer <= 0) {
+        this.state = EMBER_STATES.COOLDOWN;
+        this.cooldownTimer = this.cooldownDuration;
+      }
+    } else if (this.state === EMBER_STATES.COOLDOWN) {
+      this.cooldownTimer -= dt;
+      if (this.cooldownTimer <= 0) {
+        this.cooldownTimer = 0;
+        this.state = EMBER_STATES.READY;
+      }
+    }
+
+    if (player) {
+      const dist = Math.hypot(player.x - this.x, player.centerY - (this.y + this.orbOffsetY));
+      this.isPlayerNear = dist <= this.activationRadius;
+      if (this.isPlayerNear) {
+        this.aimDirX = player.facing || 1;
+      }
+    } else {
+      this.isPlayerNear = false;
+    }
+
+    // Emit gentle ambient ember sparks while ready or active
+    if (this.state !== EMBER_STATES.COOLDOWN && Math.random() < dt * (this.state === EMBER_STATES.ACTIVE ? 26 : 8)) {
+      this.sparks.push({
+        x: this.orbX + (Math.random() - 0.5) * 14,
+        y: this.orbY + (Math.random() - 0.5) * 8,
+        vx: (Math.random() - 0.5) * 24,
+        vy: -(22 + Math.random() * 34),
+        life: 0.45 + Math.random() * 0.35,
+        maxLife: 0.8,
+        size: 2 + Math.random() * 2.5,
+      });
+    }
+
+    for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
+      const s = this.sparks[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.life -= dt;
+      if (s.life <= 0) {
+        this.sparks.splice(i, 1);
+      }
+    }
+  }
+
+  /**
+   * Attempts to activate the ember and generate an EnergyPulse.
+   * @returns {EnergyPulse|null}
+   */
+  activate(dirX = null) {
+    if (this.state !== EMBER_STATES.READY) {
+      return null;
+    }
+
+    const launchDirX = dirX !== null ? dirX : this.aimDirX;
+    this.state = EMBER_STATES.ACTIVE;
+    this.activeTimer = 0.48;
+    this.pulseRing = 1;
+    this.activationCount += 1;
+
+    // Burst sparks from the ember orb on ignition
+    for (let i = 0; i < 14; i += 1) {
+      const ang = (Math.PI * 2 * i) / 14 + Math.random() * 0.25;
+      const spd = 48 + Math.random() * 75;
+      this.sparks.push({
+        x: this.orbX,
+        y: this.orbY,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: 0.38 + Math.random() * 0.24,
+        maxLife: 0.62,
+        size: 2.5 + Math.random() * 2.5,
+      });
+    }
+
+    const norm = Math.hypot(launchDirX * 0.78, this.aimY) || 1;
+    const vx = (launchDirX * 0.78) / norm;
+    const vy = this.aimY / norm;
+
+    return new EnergyPulse({
+      x: this.orbX,
+      y: this.orbY,
+      vx,
+      vy,
+      speed: 490,
+    });
+  }
+
+  /**
+   * Draws the ember cradle, animated glowing orb, status indicator, particles, and prompt.
+   */
+  draw(ctx, showInteractPrompt = false) {
+    const C = CONFIG.COLORS;
+    const ox = this.orbX;
+    const oy = this.orbY;
+    const pulse = 0.75 + 0.25 * Math.sin(this.phase * 1.4);
+
+    ctx.save();
+
+    // 1. Iron & copper brazier pedestal seated on platform
+    DrawUtils.outlinedRect(ctx, this.x - 14, this.y - 10, 28, 10, C.metalDark, C.metalOutline, 2, C.metalLight);
+    DrawUtils.outlinedRect(ctx, this.x - 9, this.y - 15, 18, 6, C.woodTrim, C.metalOutline, 1.5);
+
+    // 2. Expanding activation shockwave ring
+    if (this.pulseRing > 0) {
+      const ringR = 16 + (1 - this.pulseRing) * 44;
+      ctx.strokeStyle = `rgba(255, 227, 156, ${this.pulseRing * 0.85})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(ox, oy, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 3. Radial glow aura (intensifies when ready or active)
+    const isCooling = this.state === EMBER_STATES.COOLDOWN;
+    const auraRadius = this.state === EMBER_STATES.ACTIVE ? 54 : isCooling ? 24 : 38 + pulse * 6;
+    const auraAlpha = this.state === EMBER_STATES.ACTIVE ? 0.72 : isCooling ? 0.16 : 0.42 + pulse * 0.15;
+
+    const aura = ctx.createRadialGradient(ox, oy, 3, ox, oy, auraRadius);
+    aura.addColorStop(0, `rgba(255, 227, 156, ${auraAlpha})`);
+    aura.addColorStop(0.45, `rgba(255, 118, 24, ${auraAlpha * 0.75})`);
+    aura.addColorStop(1, "rgba(255, 102, 20, 0)");
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(ox, oy, auraRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. Energy source status indicator ring around ember
+    const ringRadius = this.radius + 7;
+    ctx.strokeStyle = "rgba(13, 14, 17, 0.78)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(ox, oy, ringRadius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle =
+      this.state === EMBER_STATES.READY
+        ? C.energyBright
+        : this.state === EMBER_STATES.ACTIVE
+          ? C.energyHot
+          : "#c76434";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(
+      ox,
+      oy,
+      ringRadius,
+      -Math.PI * 0.5,
+      -Math.PI * 0.5 + Math.PI * 2 * this.statusProgress
+    );
+    ctx.stroke();
+
+    // 5. Glowing orange ember core
+    const r = this.state === EMBER_STATES.ACTIVE ? this.radius + 3 : this.radius;
+    ctx.fillStyle = isCooling ? "#69381f" : C.energyCore;
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ox, oy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (!isCooling) {
+      ctx.fillStyle = this.state === EMBER_STATES.ACTIVE ? "#ffffff" : C.energyBright;
+      ctx.beginPath();
+      ctx.arc(ox, oy, r * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = C.energyHot;
+      ctx.beginPath();
+      ctx.arc(ox - 2, oy - 2, r * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 6. Floating ember spark particles
+    for (const s of this.sparks) {
+      const a = Math.max(0, s.life / s.maxLife);
+      ctx.fillStyle = `rgba(255, 196, 92, ${a})`;
+      ctx.fillRect(Math.round(s.x), Math.round(s.y), Math.ceil(s.size), Math.ceil(s.size));
+    }
+
+    // 7. Aim preview chevron + interactive status prompt when player is nearby
+    if (showInteractPrompt && this.isPlayerNear) {
+      if (this.state === EMBER_STATES.READY) {
+        const norm = Math.hypot(this.aimDirX * 0.78, this.aimY) || 1;
+        const ax = ox + ((this.aimDirX * 0.78) / norm) * 34;
+        const ay = oy + (this.aimY / norm) * 34;
+        ctx.strokeStyle = C.energyHot;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = C.energyHot;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const tagText =
+        this.state === EMBER_STATES.READY
+          ? "[E] Activate Ember"
+          : this.state === EMBER_STATES.ACTIVE
+            ? "Pulse Released!"
+            : `Recharging ${this.cooldownTimer.toFixed(1)}s`;
+      const boxW = tagText.length * 7.2 + 20;
+      const boxY = oy - 44;
+
+      DrawUtils.outlinedRect(ctx, ox - boxW * 0.5, boxY, boxW, 22, C.hudBg, C.grainBright, 1.5);
+      ctx.fillStyle = this.state === EMBER_STATES.READY ? C.grainBright : C.textMuted;
+      ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(tagText, ox, boxY + 15);
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Reflective industrial bumper wall that deflects energy pulses with visual flash & sparks.
+ */
+class BumperWall {
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.width = options.width;
+    this.height = options.height;
+    this.left = this.x;
+    this.right = this.x + this.width;
+    this.top = this.y;
+    this.bottom = this.y + this.height;
+    this.orientation = options.orientation || (this.width >= this.height ? "horizontal" : "vertical");
+    this.hitFlash = 0;
+  }
+
+  triggerHit() {
+    this.hitFlash = 1;
+  }
+
+  update(dt) {
+    if (this.hitFlash > 0) {
+      this.hitFlash = Math.max(0, this.hitFlash - dt * 3.5);
+    }
+  }
+
+  draw(ctx, time) {
+    const C = CONFIG.COLORS;
+    const glow = 0.5 + 0.5 * Math.sin(time * 4 + this.x * 0.02);
+    const flashBoost = this.hitFlash * 0.55;
+
+    ctx.save();
+    DrawUtils.rivetedPlate(ctx, this.x, this.y, this.width, this.height, C.metalMid, C.metalHighlight, C.metalOutline, 24);
+
+    // Glowing orange bumper contact strip
+    ctx.fillStyle = this.hitFlash > 0.2 ? C.energyHot : `rgba(255, 132, 36, ${Math.min(1, 0.55 + glow * 0.25 + flashBoost)})`;
+    if (this.orientation === "horizontal") {
+      ctx.fillRect(this.x + 4, this.y + this.height - 6, this.width - 8, 4);
+      ctx.fillRect(this.x + 4, this.y + 2, this.width - 8, 3);
+    } else {
+      ctx.fillRect(this.x + 2, this.y + 4, 4, this.height - 8);
+      ctx.fillRect(this.x + this.width - 6, this.y + 4, 4, this.height - 8);
+    }
+
+    if (this.hitFlash > 0) {
+      ctx.strokeStyle = `rgba(255, 227, 156, ${this.hitFlash})`;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(this.x - 2, this.y - 2, this.width + 4, this.height + 4);
+    }
+    ctx.restore();
+  }
+}
+
+/**
+ * Thermopile Receiver Array that absorbs energy pulses to build charge.
+ */
+class ThermopileArray {
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.width = options.width ?? 48;
+    this.height = options.height ?? 44;
+    this.left = this.x;
+    this.right = this.x + this.width;
+    this.top = this.y;
+    this.bottom = this.y + this.height;
+    this.label = options.label || "Array";
+    this.maxCharge = options.maxCharge ?? 1;
+    this.reset();
+  }
+
+  reset() {
+    this.charge = 0;
+    this.hitFlash = 0;
+  }
+
+  get isCharged() {
+    return this.charge >= this.maxCharge;
+  }
+
+  receivePulse() {
+    const newlyCharged = !this.isCharged && this.charge + 1 >= this.maxCharge;
+    this.charge = Math.min(this.maxCharge, this.charge + 1);
+    this.hitFlash = 1;
+    return newlyCharged;
+  }
+
+  update(dt) {
+    if (this.hitFlash > 0) {
+      this.hitFlash = Math.max(0, this.hitFlash - dt * 2.5);
+    }
+  }
+
+  draw(ctx, time) {
+    const C = CONFIG.COLORS;
+    const cx = this.x + this.width * 0.5;
+    const cy = this.y + this.height * 0.5;
+    const pulse = 0.65 + 0.35 * Math.sin(time * 4.5 + this.x * 0.01);
+
+    ctx.save();
+
+    // Charged / hit aura
+    if (this.isCharged || this.hitFlash > 0) {
+      const auraR = 38 + this.hitFlash * 16;
+      const alpha = this.isCharged ? 0.34 * pulse + this.hitFlash * 0.3 : this.hitFlash * 0.45;
+      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, auraR);
+      grad.addColorStop(0, `rgba(255, 227, 156, ${alpha})`);
+      grad.addColorStop(0.55, `rgba(255, 118, 24, ${alpha * 0.7})`);
+      grad.addColorStop(1, "rgba(255, 102, 20, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Outer metallic housing
+    DrawUtils.rivetedPlate(ctx, this.x, this.y, this.width, this.height, C.metalDark, C.metalLight, C.metalOutline, 20);
+
+    // Copper coil banks & glowing glass chamber
+    const tubeColor = this.isCharged ? C.energyBright : "#3d2214";
+    DrawUtils.outlinedRect(ctx, this.x + 10, this.y + 8, this.width - 20, this.height - 16, tubeColor, C.metalOutline, 1.5);
+
+    if (this.isCharged) {
+      ctx.fillStyle = C.energyHot;
+      ctx.fillRect(this.x + 14, this.y + 11, this.width - 28, this.height - 22);
+    }
+
+    // Horizontal copper induction rings
+    ctx.fillStyle = C.woodTrim;
+    ctx.fillRect(this.x + 7, this.y + 14, this.width - 14, 3);
+    ctx.fillRect(this.x + 7, this.y + this.height - 17, this.width - 14, 3);
+
+    // Status indicator pip
+    ctx.fillStyle = this.isCharged ? C.energyHot : "#6e5638";
+    ctx.fillRect(cx - 4, this.y - 7, 8, 5);
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(cx - 4, this.y - 7, 8, 5);
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Energy pulse projectile emitted by a CoolingEmber.
+ * Leaves a glowing orange ribbon trail, sheds particles, bounces off BumperWalls
+ * and hall boundaries, and energizes ThermopileArrays.
+ */
+class EnergyPulse {
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.speed = options.speed ?? 490;
+    this.vx = options.vx * this.speed;
+    this.vy = options.vy * this.speed;
+    this.radius = options.radius ?? 9;
+    this.life = options.life ?? 4.6;
+    this.maxLife = this.life;
+    this.bounces = 0;
+    this.maxBounces = options.maxBounces ?? 6;
+    this.alive = true;
+
+    this.trail = [{ x: this.x, y: this.y }];
+    this.maxTrailLength = 26;
+    this.sparks = [];
+  }
+
+  /**
+   * Moves pulse, checks BumperWalls, ThermopileArrays, and hall bounds,
+   * and updates trail + particle sparks.
+   */
+  update(dt, bumperWalls, thermopileArrays, wallSolids, bounds, audio = null, onParticles = null) {
+    if (!this.alive) return;
+
+    this.life -= dt;
+    if (this.life <= 0) {
+      this.alive = false;
+      return;
+    }
+
+    // Sub-step motion for reliable collision at high pulse speed
+    const steps = 2;
+    const subDt = dt / steps;
+
+    for (let s = 0; s < steps; s += 1) {
+      if (!this.alive) break;
+      const prevX = this.x;
+      const prevY = this.y;
+      this.x += this.vx * subDt;
+      this.y += this.vy * subDt;
+
+      // 1) Check Thermopile Array absorption
+      for (const arr of thermopileArrays) {
+        if (this._circleIntersectsRect(arr)) {
+          arr.receivePulse();
+          this.trail.push({ x: this.x, y: this.y });
+          this.alive = false;
+          if (audio) audio.playArrayCharge();
+          if (onParticles) onParticles(this.x, this.y, 18, true);
+          return;
+        }
+      }
+
+      // 2) Check BumperWall reflections
+      let bounced = false;
+      for (const bumper of bumperWalls) {
+        if (this._reflectFromRect(prevX, prevY, bumper)) {
+          bumper.triggerHit();
+          this.bounces += 1;
+          this.life = Math.min(this.maxLife, this.life + 0.45);
+          bounced = true;
+          if (audio) audio.playBumperHit();
+          if (onParticles) onParticles(this.x, this.y, 10, false);
+          break;
+        }
+      }
+
+      // 3) Check solid silo walls & outer hall boundaries
+      if (!bounced) {
+        for (const wall of wallSolids) {
+          if (wall.kind === "ground") continue;
+          if (this._reflectFromRect(prevX, prevY, wall)) {
+            this.bounces += 1;
+            bounced = true;
+            if (onParticles) onParticles(this.x, this.y, 6, false);
+            break;
+          }
+        }
+      }
+
+      if (!bounced) {
+        if (this.x - this.radius <= bounds.minX) {
+          this.x = bounds.minX + this.radius;
+          this.vx = Math.abs(this.vx);
+          this.bounces += 1;
+        } else if (this.x + this.radius >= bounds.maxX) {
+          this.x = bounds.maxX - this.radius;
+          this.vx = -Math.abs(this.vx);
+          this.bounces += 1;
+        }
+        if (this.y - this.radius <= bounds.minY) {
+          this.y = bounds.minY + this.radius;
+          this.vy = Math.abs(this.vy);
+          this.bounces += 1;
+        } else if (this.y + this.radius >= bounds.floorY) {
+          this.y = bounds.floorY - this.radius;
+          this.vy = -Math.abs(this.vy);
+          this.bounces += 1;
+        }
+      }
+
+      if (this.bounces > this.maxBounces) {
+        this.alive = false;
+        if (onParticles) onParticles(this.x, this.y, 8, false);
+        break;
+      }
+    }
+
+    // Record visible energy trail point
+    this.trail.push({ x: this.x, y: this.y });
+    if (this.trail.length > this.maxTrailLength) {
+      this.trail.shift();
+    }
+
+    // Shed small spark particles along flight path
+    if (Math.random() < dt * 45 && onParticles) {
+      onParticles(this.x + (Math.random() - 0.5) * 6, this.y + (Math.random() - 0.5) * 6, 1, false);
+    }
+  }
+
+  _circleIntersectsRect(rect) {
+    const cx = Math.max(rect.left, Math.min(rect.right, this.x));
+    const cy = Math.max(rect.top, Math.min(rect.bottom, this.y));
+    return Math.hypot(this.x - cx, this.y - cy) <= this.radius;
+  }
+
+  _reflectFromRect(prevX, prevY, rect) {
+    if (!this._circleIntersectsRect(rect)) {
+      return false;
+    }
+
+    const fromLeft = prevX <= rect.left;
+    const fromRight = prevX >= rect.right;
+    const fromTop = prevY <= rect.top;
+    const fromBottom = prevY >= rect.bottom;
+
+    if (fromLeft || fromRight) {
+      this.vx = fromLeft ? -Math.abs(this.vx) : Math.abs(this.vx);
+      this.x = fromLeft ? rect.left - this.radius : rect.right + this.radius;
+    } else if (fromTop || fromBottom) {
+      this.vy = fromTop ? -Math.abs(this.vy) : Math.abs(this.vy);
+      this.y = fromTop ? rect.top - this.radius : rect.bottom + this.radius;
+    } else {
+      // Nearest face fallback
+      const dLeft = Math.abs(this.x - rect.left);
+      const dRight = Math.abs(rect.right - this.x);
+      const dTop = Math.abs(this.y - rect.top);
+      const dBottom = Math.abs(rect.bottom - this.y);
+      const m = Math.min(dLeft, dRight, dTop, dBottom);
+      if (m === dLeft || m === dRight) {
+        this.vx *= -1;
+      } else {
+        this.vy *= -1;
+      }
+    }
+
+    return true;
+  }
+
+  /** Draws the visible energy trail ribbon and glowing pulse core. */
+  draw(ctx) {
+    const C = CONFIG.COLORS;
+    ctx.save();
+
+    // Tapered glowing energy trail
+    if (this.trail.length >= 2) {
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      for (let i = 1; i < this.trail.length; i += 1) {
+        const t = i / this.trail.length;
+        const p0 = this.trail[i - 1];
+        const p1 = this.trail[i];
+
+        ctx.strokeStyle = `rgba(255, 102, 20, ${t * 0.55})`;
+        ctx.lineWidth = Math.max(2, t * 14);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 227, 156, ${t * 0.85})`;
+        ctx.lineWidth = Math.max(1, t * 5);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+    }
+
+    // Glowing outer pulse halo
+    const halo = ctx.createRadialGradient(this.x, this.y, 2, this.x, this.y, this.radius * 2.4);
+    halo.addColorStop(0, "rgba(255, 240, 190, 0.95)");
+    halo.addColorStop(0.45, "rgba(255, 130, 32, 0.7)");
+    halo.addColorStop(1, "rgba(255, 102, 20, 0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius * 2.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hot energy core
+    ctx.fillStyle = C.energyHot;
+    ctx.strokeStyle = C.energyCore;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+
+/* --------------------------------------------------------------------------
+   7. Game State Initialization
    -------------------------------------------------------------------------- */
 
 /**
@@ -2014,6 +2690,96 @@ class EnvironmentScene {
 
     // Structured physical collision geometry matching the rendered environment
     this.colliders = this._buildColliders();
+
+    // Cooling Ember energy sources, Bumper Walls, Thermopile Arrays & active Pulses
+    this.embers = [
+      new CoolingEmber({ x: 170, y: 570, label: "West Conveyor Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 392, y: 454, label: "Lower Terrace Ember", aimY: -0.62 }),
+      new CoolingEmber({ x: 856, y: 608, label: "East Deck Ember", aimY: -0.72 }),
+      new CoolingEmber({ x: 924, y: 304, label: "Upper Loft Ember", aimY: -0.54 }),
+    ];
+
+    this.bumperWalls = [
+      new BumperWall({ x: 220, y: 205, width: 18, height: 84, orientation: "vertical" }),
+      new BumperWall({ x: 420, y: 112, width: 112, height: 18, orientation: "horizontal" }),
+      new BumperWall({ x: 604, y: 194, width: 72, height: 18, orientation: "horizontal" }),
+      new BumperWall({ x: 748, y: 112, width: 112, height: 18, orientation: "horizontal" }),
+      new BumperWall({ x: 1036, y: 205, width: 18, height: 84, orientation: "vertical" }),
+    ];
+
+    this.thermopileArrays = [
+      new ThermopileArray({ x: 336, y: 226, label: "West Array" }),
+      new ThermopileArray({ x: 616, y: 288, label: "Core Array" }),
+      new ThermopileArray({ x: 892, y: 206, label: "East Array" }),
+    ];
+
+    this.energyPulses = [];
+    this.fadingTrails = [];
+    this.energySparks = [];
+  }
+
+  /** Resets interactive energy objects for a fresh level run. */
+  resetEnergyMechanics() {
+    this.embers.forEach((e) => e.reset());
+    this.bumperWalls.forEach((b) => { b.hitFlash = 0; });
+    this.thermopileArrays.forEach((a) => a.reset());
+    this.energyPulses = [];
+    this.fadingTrails = [];
+    this.energySparks = [];
+  }
+
+  /** Spawns orange spark particles when pulses bounce or charge arrays. */
+  spawnEnergySparks(x, y, count, bigBurst = false) {
+    for (let i = 0; i < count; i += 1) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = bigBurst ? 70 + Math.random() * 140 : 28 + Math.random() * 72;
+      this.energySparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: bigBurst ? 0.45 + Math.random() * 0.25 : 0.24 + Math.random() * 0.2,
+        maxLife: bigBurst ? 0.7 : 0.44,
+        size: bigBurst ? 3 + Math.random() * 3 : 2 + Math.random() * 2,
+      });
+    }
+  }
+
+  /** Attempts to activate the nearest ready CoolingEmber within player reach. */
+  tryActivateNearbyEmber(player, audio = null) {
+    let best = null;
+    let bestDist = Infinity;
+
+    for (const ember of this.embers) {
+      const dist = Math.hypot(player.x - ember.x, player.centerY - (ember.y + ember.orbOffsetY));
+      if (dist <= ember.activationRadius && dist < bestDist) {
+        best = ember;
+        bestDist = dist;
+      }
+    }
+
+    if (!best) {
+      return null;
+    }
+
+    const pulse = best.activate(player.facing || 1);
+    if (pulse) {
+      this.energyPulses.push(pulse);
+      if (audio) audio.playEmberActivate();
+    }
+    return { ember: best, pulse };
+  }
+
+  getEnergyStatus() {
+    const readyEmbers = this.embers.filter((e) => e.state === EMBER_STATES.READY).length;
+    const chargedArrays = this.thermopileArrays.filter((a) => a.isCharged).length;
+    return {
+      readyEmbers,
+      totalEmbers: this.embers.length,
+      chargedArrays,
+      totalArrays: this.thermopileArrays.length,
+      activePulses: this.energyPulses.length,
+    };
   }
 
   /**
@@ -2112,8 +2878,52 @@ class EnvironmentScene {
     return this.colliders;
   }
 
-  update(dt) {
+  update(dt, player = null, bounds = null, audio = null) {
     this.particles.update(dt);
+
+    // Update cooling embers, bumper walls, arrays, pulses, trails, and spark bursts
+    this.embers.forEach((ember) => ember.update(dt, player));
+    this.bumperWalls.forEach((bumper) => bumper.update(dt));
+    this.thermopileArrays.forEach((arr) => arr.update(dt));
+
+    if (bounds) {
+      for (let i = this.energyPulses.length - 1; i >= 0; i -= 1) {
+        const pulse = this.energyPulses[i];
+        pulse.update(
+          dt,
+          this.bumperWalls,
+          this.thermopileArrays,
+          this.colliders.solids,
+          bounds,
+          audio,
+          (sx, sy, count, burst) => this.spawnEnergySparks(sx, sy, count, burst)
+        );
+        if (!pulse.alive) {
+          if (pulse.trail.length >= 2) {
+            this.fadingTrails.push({ points: pulse.trail, life: 0.42, maxLife: 0.42 });
+          }
+          this.energyPulses.splice(i, 1);
+        }
+      }
+    }
+
+    for (let i = this.fadingTrails.length - 1; i >= 0; i -= 1) {
+      this.fadingTrails[i].life -= dt;
+      if (this.fadingTrails[i].life <= 0) {
+        this.fadingTrails.splice(i, 1);
+      }
+    }
+
+    for (let i = this.energySparks.length - 1; i >= 0; i -= 1) {
+      const s = this.energySparks[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vy += 120 * dt;
+      s.life -= dt;
+      if (s.life <= 0) {
+        this.energySparks.splice(i, 1);
+      }
+    }
   }
 
   /**
@@ -2130,6 +2940,14 @@ class EnvironmentScene {
     // Main foreground architecture & gameplay deck
     this._drawMainStructure(ctx, time);
 
+    // Bumper walls, Thermopile Arrays, Cooling Embers, Pulses & Energy Trails
+    this.bumperWalls.forEach((bumper) => bumper.draw(ctx, time));
+    this.thermopileArrays.forEach((arr) => arr.draw(ctx, time));
+    this.embers.forEach((ember) => ember.draw(ctx, state.mode === GAME_STATES.PLAYING));
+    this._drawFadingTrails(ctx);
+    this.energyPulses.forEach((pulse) => pulse.draw(ctx));
+    this._drawEnergySparks(ctx);
+
     // Atmospheric golden dust & sparks (respects Settings toggle)
     if (state.settings.ambientParticles) {
       this.particles.draw(ctx);
@@ -2137,6 +2955,39 @@ class EnvironmentScene {
 
     // Subtle foreground girder corners framing the elevator hall
     this._drawForegroundFrame(ctx);
+  }
+
+  _drawFadingTrails(ctx) {
+    if (this.fadingTrails.length === 0) return;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    for (const trail of this.fadingTrails) {
+      const fade = Math.max(0, trail.life / trail.maxLife);
+      const pts = trail.points;
+      for (let i = 1; i < pts.length; i += 1) {
+        const t = (i / pts.length) * fade;
+        ctx.strokeStyle = `rgba(255, 118, 24, ${t * 0.5})`;
+        ctx.lineWidth = Math.max(2, t * 10);
+        ctx.beginPath();
+        ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+        ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawEnergySparks(ctx) {
+    if (this.energySparks.length === 0) return;
+    ctx.save();
+    for (const s of this.energySparks) {
+      const alpha = Math.max(0, s.life / s.maxLife);
+      ctx.fillStyle = `rgba(255, 224, 138, ${alpha})`;
+      ctx.fillRect(Math.round(s.x), Math.round(s.y), Math.ceil(s.size), Math.ceil(s.size));
+    }
+    ctx.restore();
   }
 
   /** Layer 0: Warm industrial hall walls, roof trusses & golden skylights. */
@@ -2487,49 +3338,73 @@ class Renderer {
       return;
     }
 
+    // Hide core prompt if player is directly interacting with a nearby Cooling Ember
+    if (this.scene.embers.some((e) => e.isPlayerNear)) {
+      return;
+    }
+
     const dist = Math.hypot(state.player.x - 640, state.player.centerY - 460);
     if (dist > 140) {
       return;
     }
 
     const C = CONFIG.COLORS;
+    const status = this.scene.getEnergyStatus();
+    const label =
+      status.chargedArrays === status.totalArrays
+        ? "All Arrays Charged! Press [E] to Complete Level"
+        : "Press [E] to Stabilize Core & Complete Level";
+    const boxW = label.length * 7.2 + 28;
+
     ctx.save();
     ctx.textAlign = "center";
-    DrawUtils.outlinedRect(ctx, 488, 232, 304, 34, C.hudBg, C.grainBright, 1.5);
+    DrawUtils.outlinedRect(ctx, 640 - boxW * 0.5, 232, boxW, 34, C.hudBg, C.grainBright, 1.5);
     ctx.fillStyle = C.grainBright;
     ctx.font = "700 13px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("Press [E] to Stabilize Core & Complete Level", 640, 254);
+    ctx.fillText(label, 640, 254);
     ctx.restore();
   }
 
-  /** Draws minimal foundational HUD elements. */
+  /** Draws minimal foundational HUD elements including Cooling Ember & Array status. */
   _drawHUD(ctx, state) {
     if (state.mode === GAME_STATES.TITLE) {
       return;
     }
 
     const C = CONFIG.COLORS;
+    const energy = this.scene.getEnergyStatus();
     ctx.save();
     ctx.fillStyle = C.hudBg;
     ctx.strokeStyle = C.hudBorder;
     ctx.lineWidth = 1.5;
 
-    const panelWidth = 382;
-    const panelHeight = 72;
+    const panelWidth = 428;
+    const panelHeight = 76;
     ctx.fillRect(36, 20, panelWidth, panelHeight);
     ctx.strokeRect(36, 20, panelWidth, panelHeight);
 
     ctx.fillStyle = C.grainBright;
     ctx.font = "700 15px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText(`LVL ${state.currentLevel}  •  ${state.currentSector}`, 52, 46);
+    ctx.fillText(`LVL ${state.currentLevel}  •  ${state.currentSector}`, 52, 44);
 
     ctx.fillStyle = C.textPrimary;
-    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
     ctx.fillText(
-      `Thermopile: ${state.thermopileTemp.toFixed(1)}°C   |   Reserves: ${state.granaryReserves}%`,
+      `Embers Ready: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays Charged: ${energy.chargedArrays}/${energy.totalArrays}   |   Temp: ${state.thermopileTemp.toFixed(1)}°C`,
       52,
-      70
+      67
     );
+
+    // Visual array charge pips along bottom edge of HUD bar
+    for (let i = 0; i < energy.totalArrays; i += 1) {
+      const charged = this.scene.thermopileArrays[i].isCharged;
+      ctx.fillStyle = charged ? C.energyBright : "#2e2723";
+      ctx.fillRect(52 + i * 26, 78, 20, 6);
+      ctx.strokeStyle = C.metalOutline;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(52 + i * 26, 78, 20, 6);
+    }
+
     ctx.restore();
   }
 
@@ -2902,6 +3777,7 @@ class Game {
       return;
     }
     this.state.setLevel(levelNumber);
+    this.scene.resetEnergyMechanics();
     this.state.mode = GAME_STATES.PLAYING;
     this.menu.sync();
   }
@@ -2988,9 +3864,21 @@ class Game {
     this.state.elapsedTime += dt;
     this.state.frameCount += 1;
 
-    // Keep atmospheric dust and sparks drifting in title & playing modes
+    const playBounds = {
+      minX: 26,
+      maxX: CONFIG.LOGICAL_WIDTH - 26,
+      minY: 112,
+      floorY: 608,
+    };
+
+    // Keep atmospheric dust, embers, and energy pulses animated in title & playing modes
     if (this.state.mode !== GAME_STATES.PAUSED) {
-      this.scene.update(dt);
+      this.scene.update(
+        dt,
+        this.state.mode === GAME_STATES.PLAYING ? this.state.player : null,
+        playBounds,
+        this.audio
+      );
     }
 
     if (this.input.wasPressed("Backquote")) {
@@ -3032,20 +3920,24 @@ class Game {
       dt,
       this.input,
       this.scene.getColliders(),
-      {
-        minX: 26,
-        maxX: CONFIG.LOGICAL_WIDTH - 26,
-        minY: 112,
-        floorY: 608,
-      },
+      playBounds,
       this.audio
     );
 
-    // Allow completing the level directly in-world by pressing E at the Thermopile Core
-    const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.centerY - 460);
-    if (distToCore <= 140 && this.input.wasPressed("KeyE")) {
-      this.completeCurrentLevel();
+    // Interactive [E]: Activate nearby Cooling Ember first, otherwise stabilize Central Core
+    if (this.input.wasPressed("KeyE")) {
+      const emberResult = this.scene.tryActivateNearbyEmber(this.state.player, this.audio);
+      if (!emberResult) {
+        const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.centerY - 460);
+        if (distToCore <= 140) {
+          this.completeCurrentLevel();
+        }
+      }
     }
+
+    // Reflect charged arrays in Thermopile temperature readout
+    const energyStatus = this.scene.getEnergyStatus();
+    this.state.thermopileTemp = 305 + this.state.currentLevel * 7.2 + energyStatus.chargedArrays * 18.5;
   }
 
   /** Samples frames per second once every 0.5 seconds. */
