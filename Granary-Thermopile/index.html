@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Granary Thermopile</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="game-shell" aria-label="Granary Thermopile Game Viewport">
+    <div id="canvas-container" class="canvas-container">
+      <canvas
+        id="game-canvas"
+        width="1280"
+        height="720"
+        aria-label="Granary Thermopile 2D Adventure Canvas"
+      >
+        Your browser does not support HTML5 Canvas. Please use a modern browser to play Granary Thermopile.
+      </canvas>
+
+      <!-- Interactive UI Layer (Main Menu, Sub-screens, Pause & Level Complete) -->
+      <div id="ui-layer" class="ui-layer" aria-live="polite">
+        <!-- Ambient vignette & warm dust sheen over live granary canvas -->
+        <div id="menu-backdrop" class="menu-backdrop"></div>
+
+        <!-- 1. Main Menu Screen -->
+        <section id="screen-main" class="menu-screen is-active" aria-label="Main Menu">
+          <header class="title-plaque">
+            <span class="title-eyebrow">INDUSTRIAL ADVENTURE • SECTOR COMPLEX</span>
+            <h1 class="game-title">GRANARY THERMOPILE</h1>
+            <div class="title-divider" aria-hidden="true">
+              <span class="divider-core"></span>
+            </div>
+            <p class="title-subtitle">Harness the Harvest. Stabilize the Core.</p>
+          </header>
+
+          <nav class="menu-nav" aria-label="Primary Menu Navigation">
+            <button id="btn-play" class="menu-btn menu-btn--primary" type="button">
+              <span class="btn-indicator" aria-hidden="true"></span>
+              <span class="btn-label">Play Game</span>
+              <span class="btn-tag">LVL 01</span>
+            </button>
+            <button id="btn-levels" class="menu-btn" type="button">
+              <span class="btn-indicator" aria-hidden="true"></span>
+              <span class="btn-label">Level Selection</span>
+              <span id="menu-progress-tag" class="btn-tag">1 / 7</span>
+            </button>
+            <button id="btn-howto" class="menu-btn" type="button">
+              <span class="btn-indicator" aria-hidden="true"></span>
+              <span class="btn-label">How to Play</span>
+            </button>
+            <button id="btn-settings" class="menu-btn" type="button">
+              <span class="btn-indicator" aria-hidden="true"></span>
+              <span class="btn-label">Settings</span>
+            </button>
+            <button id="btn-credits" class="menu-btn" type="button">
+              <span class="btn-indicator" aria-hidden="true"></span>
+              <span class="btn-label">Credits</span>
+            </button>
+          </nav>
+
+          <footer class="menu-footer">
+            <span>HTML5 Canvas Engine</span>
+            <span class="footer-dot" aria-hidden="true">•</span>
+            <span>7 Elevator Sectors</span>
+          </footer>
+        </section>
+
+        <!-- 2. Level Selection Screen -->
+        <section id="screen-levels" class="menu-screen sub-screen" aria-label="Level Selection" hidden>
+          <div class="panel-card panel-card--wide">
+            <header class="panel-header">
+              <div>
+                <span class="panel-eyebrow">ELEVATOR SECTORS</span>
+                <h2 class="panel-title">LEVEL SELECTION</h2>
+              </div>
+              <div class="panel-header-actions">
+                <span id="levels-unlocked-badge" class="status-pill">1 / 7 Unlocked</span>
+                <button class="menu-btn menu-btn--compact" data-nav="main" type="button">
+                  Back to Menu
+                </button>
+              </div>
+            </header>
+
+            <div id="level-grid" class="level-grid" role="list"></div>
+          </div>
+        </section>
+
+        <!-- 3. How to Play Screen -->
+        <section id="screen-howto" class="menu-screen sub-screen" aria-label="How to Play" hidden>
+          <div class="panel-card">
+            <header class="panel-header">
+              <div>
+                <span class="panel-eyebrow">OPERATOR MANUAL</span>
+                <h2 class="panel-title">HOW TO PLAY</h2>
+              </div>
+              <button class="menu-btn menu-btn--compact" data-nav="main" type="button">
+                Back to Menu
+              </button>
+            </header>
+
+            <div class="info-columns">
+              <article class="info-box">
+                <h3>Controls</h3>
+                <ul class="key-list">
+                  <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or <kbd>Arrows</kbd><span>Move Explorer</span></li>
+                  <li><kbd>E</kbd><span>Stabilize Thermopile Core</span></li>
+                  <li><kbd>P</kbd> or <kbd>Esc</kbd><span>Pause / Menu</span></li>
+                  <li><kbd>`</kbd><span>Toggle Telemetry Overlay</span></li>
+                </ul>
+              </article>
+
+              <article class="info-box">
+                <h3>Mission &amp; Progression</h3>
+                <p>
+                  Explore the industrial grain elevator, navigate terraced platforms, and keep
+                  the central <strong>Thermopile Core</strong> balanced as grain chutes and conveyors operate.
+                </p>
+                <p>
+                  Begin in <strong>Level 1</strong>. Completing each sector unlocks the next stage
+                  across all seven elevator levels.
+                </p>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. Settings Screen -->
+        <section id="screen-settings" class="menu-screen sub-screen" aria-label="Settings" hidden>
+          <div class="panel-card">
+            <header class="panel-header">
+              <div>
+                <span class="panel-eyebrow">SYSTEM CALIBRATION</span>
+                <h2 class="panel-title">SETTINGS</h2>
+              </div>
+              <button class="menu-btn menu-btn--compact" data-nav="main" type="button">
+                Back to Menu
+              </button>
+            </header>
+
+            <div class="settings-list">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label for="setting-volume">Master Audio Volume</label>
+                  <span class="setting-desc">Adjusts synthesized industrial UI audio cues</span>
+                </div>
+                <div class="setting-control setting-control--range">
+                  <input id="setting-volume" type="range" min="0" max="100" step="5" value="70" />
+                  <span id="setting-volume-value" class="range-value">70%</span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label for="setting-sfx">UI Sound Effects</label>
+                  <span class="setting-desc">Enable button hover, click, and unlock chimes</span>
+                </div>
+                <button id="setting-sfx" class="toggle-btn" type="button" aria-pressed="true">ON</button>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label for="setting-particles">Atmospheric Dust &amp; Sparks</label>
+                  <span class="setting-desc">Toggle sunlit grain dust motes and thermopile embers</span>
+                </div>
+                <button id="setting-particles" class="toggle-btn" type="button" aria-pressed="true">ON</button>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label for="setting-telemetry">Debug Telemetry Overlay</label>
+                  <span class="setting-desc">Display FPS, state, and canvas scaling metrics</span>
+                </div>
+                <button id="setting-telemetry" class="toggle-btn" type="button" aria-pressed="true">ON</button>
+              </div>
+
+              <div class="setting-row setting-row--danger">
+                <div class="setting-info">
+                  <span class="setting-title">Campaign Progress</span>
+                  <span id="reset-progress-status" class="setting-desc">Reset unlocked sectors back to Level 1</span>
+                </div>
+                <button id="btn-reset-progress" class="menu-btn menu-btn--compact menu-btn--danger" type="button">
+                  Reset Progress
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Credits Screen -->
+        <section id="screen-credits" class="menu-screen sub-screen" aria-label="Credits" hidden>
+          <div class="panel-card">
+            <header class="panel-header">
+              <div>
+                <span class="panel-eyebrow">PRODUCTION ARCHIVE</span>
+                <h2 class="panel-title">CREDITS</h2>
+              </div>
+              <button class="menu-btn menu-btn--compact" data-nav="main" type="button">
+                Back to Menu
+              </button>
+            </header>
+
+            <div class="credits-grid">
+              <div class="credit-item">
+                <span class="credit-role">GAME DESIGN &amp; DIRECTION</span>
+                <strong class="credit-name">Granary Thermopile Team</strong>
+              </div>
+              <div class="credit-item">
+                <span class="credit-role">2D ENGINE &amp; CANVAS ART</span>
+                <strong class="credit-name">Original Procedural Canvas Renderer</strong>
+              </div>
+              <div class="credit-item">
+                <span class="credit-role">ENVIRONMENT ARCHITECTURE</span>
+                <strong class="credit-name">Side-View Industrial Grain Complex</strong>
+              </div>
+              <div class="credit-item">
+                <span class="credit-role">UI &amp; AUDIO FEEDBACK</span>
+                <strong class="credit-name">HTML5 / CSS3 / Web Audio API</strong>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. In-Game Quick Pause Trigger -->
+        <button id="btn-hud-pause" class="hud-pause-btn" type="button" hidden>
+          Pause / Menu (P)
+        </button>
+
+        <!-- 7. Pause Overlay -->
+        <section id="screen-pause" class="menu-screen sub-screen" aria-label="Paused" hidden>
+          <div class="panel-card panel-card--narrow">
+            <span class="panel-eyebrow">OPERATION HALTED</span>
+            <h2 class="panel-title">PAUSED</h2>
+            <p id="pause-level-label" class="pause-subtitle">Level 1 — Outer Silo Intake</p>
+
+            <div class="modal-actions">
+              <button id="btn-resume" class="menu-btn menu-btn--primary" type="button">Resume</button>
+              <button id="btn-complete-level" class="menu-btn" type="button">Complete Level (Unlock Next)</button>
+              <button id="btn-restart-level" class="menu-btn" type="button">Restart Level</button>
+              <button id="btn-pause-levels" class="menu-btn" type="button">Level Selection</button>
+              <button id="btn-pause-menu" class="menu-btn" type="button">Main Menu</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. Level Complete Overlay -->
+        <section id="screen-complete" class="menu-screen sub-screen" aria-label="Level Complete" hidden>
+          <div class="panel-card panel-card--narrow">
+            <span class="panel-eyebrow">SECTOR STABILIZED</span>
+            <h2 class="panel-title">LEVEL COMPLETE</h2>
+            <p id="complete-summary" class="pause-subtitle">Level 1 Cleared!</p>
+            <p id="complete-unlock-note" class="unlock-banner">Level 2 Unlocked!</p>
+
+            <div class="modal-actions">
+              <button id="btn-next-level" class="menu-btn menu-btn--primary" type="button">Next Level</button>
+              <button id="btn-complete-levels" class="menu-btn" type="button">Level Selection</button>
+              <button id="btn-complete-menu" class="menu-btn" type="button">Main Menu</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="game.js" defer></script>
+</body>
+</html>

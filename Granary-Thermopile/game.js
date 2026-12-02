@@ -1,0 +1,2233 @@
+/**
+ * Granary Thermopile - Industrial Grain Elevator Environment & Menu System
+ * ============================================================================
+ * Core architecture:
+ *   1. CONFIG, PALETTE, LEVELS & GAME_STATES : Constants, palette, 7 levels.
+ *   2. AudioFeedback                         : Synthesized industrial UI audio.
+ *   3. InputManager                          : Keyboard input tracking.
+ *   4. GameState                             : State, progress & settings.
+ *   5. DrawUtils                             : Cartoon/pixel Canvas helpers.
+ *   6. Environment Objects                   : Silos, platforms, chutes, belts.
+ *   7. EnvironmentScene                      : Multi-layer grain elevator scene.
+ *   8. Renderer                              : HiDPI canvas scaling & HUD.
+ *   9. MenuController                        : Main menu & sub-screen router.
+ *  10. Game                                  : requestAnimationFrame() loop.
+ */
+
+"use strict";
+
+/* --------------------------------------------------------------------------
+   1. Configuration, Art Palette & Constants
+   -------------------------------------------------------------------------- */
+
+const CONFIG = Object.freeze({
+  GAME_TITLE: "Granary Thermopile",
+  SUBTITLE: "Industrial Grain Elevator",
+  LOGICAL_WIDTH: 1280,
+  LOGICAL_HEIGHT: 720,
+  MAX_DELTA_SECONDS: 0.05,
+  COLORS: Object.freeze({
+    // Deep industrial atmosphere
+    skyTop: "#141013",
+    skyMid: "#241916",
+    skyHorizon: "#3b2619",
+    farSilhouette: "#1a1414",
+    midSilhouette: "#231b19",
+
+    // Dark metallic machinery
+    metalOutline: "#0d0e11",
+    metalDark: "#1f242b",
+    metalMid: "#303843",
+    metalLight: "#475363",
+    metalHighlight: "#67768a",
+
+    // Warm industrial timber
+    woodOutline: "#1c1008",
+    woodDark: "#462815",
+    woodMid: "#693e22",
+    woodLight: "#8b5632",
+    woodTrim: "#ad7044",
+
+    // Golden grain & warm sunlight
+    grainDark: "#9f6c1c",
+    grainMid: "#d4982c",
+    grainBright: "#f3c556",
+    grainGlow: "#ffe28a",
+
+    // Burlap & storage equipment
+    sackShadow: "#6e5638",
+    sackMid: "#9c7d54",
+    sackLight: "#bea073",
+
+    // Glowing orange thermopile energy
+    energyDeep: "#a62d08",
+    energyCore: "#ff6614",
+    energyBright: "#ff9d3b",
+    energyHot: "#ffe39c",
+
+    // UI & text
+    textPrimary: "#f6ecdc",
+    textMuted: "#bea992",
+    overlayBg: "rgba(11, 9, 8, 0.64)",
+    hudBg: "rgba(18, 14, 12, 0.84)",
+    hudBorder: "rgba(243, 197, 86, 0.42)",
+  }),
+});
+
+const GAME_STATES = Object.freeze({
+  TITLE: "title",
+  PLAYING: "playing",
+  PAUSED: "paused",
+  LEVEL_COMPLETE: "level_complete",
+});
+
+const LEVELS = Object.freeze([
+  {
+    number: 1,
+    name: "Outer Silo Intake",
+    description: "Calibrate primary grain chutes and stabilize initial intake flow.",
+    sector: "Sector 01 • Outer Silo Intake",
+  },
+  {
+    number: 2,
+    name: "Terraced Loftway",
+    description: "Traverse timber-and-steel grain terraces above the main hopper.",
+    sector: "Sector 02 • Terraced Loftway",
+  },
+  {
+    number: 3,
+    name: "Conveyor Junction",
+    description: "Synchronize twin grain belts and clear clogged diverter valves.",
+    sector: "Sector 03 • Conveyor Junction",
+  },
+  {
+    number: 4,
+    name: "Steam & Gearworks",
+    description: "Navigate interlocking flywheels and pressurized thermal ducts.",
+    sector: "Sector 04 • Steam & Gearworks",
+  },
+  {
+    number: 5,
+    name: "Thermopile Conduit",
+    description: "Reroute glowing orange energy coils across the central elevator shaft.",
+    sector: "Sector 05 • Thermopile Conduit",
+  },
+  {
+    number: 6,
+    name: "Upper Clerestory",
+    description: "Balance high-altitude catwalks beneath golden skylight beams.",
+    sector: "Sector 06 • Upper Clerestory",
+  },
+  {
+    number: 7,
+    name: "Core Reactor Chamber",
+    description: "Ignite the master Granary Thermopile and secure the entire harvest.",
+    sector: "Sector 07 • Core Reactor Chamber",
+  },
+]);
+
+const STORAGE_KEYS = Object.freeze({
+  PROGRESS: "granaryThermopile_progress_v1",
+  SETTINGS: "granaryThermopile_settings_v1",
+});
+
+/* --------------------------------------------------------------------------
+   2. Synthesized UI Audio Feedback
+   -------------------------------------------------------------------------- */
+
+/**
+ * Lightweight Web Audio synthesizer for industrial UI hover, click, and unlock cues.
+ */
+class AudioFeedback {
+  constructor(getSettings) {
+    this.getSettings = getSettings;
+    this.ctx = null;
+  }
+
+  _ensureContext() {
+    if (!this.ctx && (window.AudioContext || window.webkitAudioContext)) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  _playTone(freq, duration, type = "triangle", gainMultiplier = 0.08, endFreq = null) {
+    const settings = this.getSettings();
+    if (!settings.sfxEnabled || settings.volume <= 0) {
+      return;
+    }
+
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    const volume = (settings.volume / 100) * gainMultiplier;
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq !== null) {
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + duration);
+    }
+
+    gain.gain.setValueAtTime(Math.max(0.0001, volume), now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration);
+  }
+
+  playHover() {
+    this._playTone(340, 0.045, "sine", 0.035, 420);
+  }
+
+  playClick() {
+    this._playTone(260, 0.075, "triangle", 0.09, 170);
+  }
+
+  playStart() {
+    this._playTone(290, 0.14, "triangle", 0.1, 520);
+  }
+
+  playUnlock() {
+    this._playTone(440, 0.16, "triangle", 0.11, 660);
+    setTimeout(() => this._playTone(660, 0.22, "sine", 0.1, 880), 95);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   2. Input Manager
+   -------------------------------------------------------------------------- */
+
+/**
+ * Tracks active keyboard keys and single-frame key presses cleanly.
+ */
+class InputManager {
+  constructor() {
+    this.keysDown = new Set();
+    this.keysPressed = new Set();
+
+    this._onKeyDown = (event) => {
+      const code = event.code;
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(code)) {
+        event.preventDefault();
+      }
+      if (!this.keysDown.has(code)) {
+        this.keysPressed.add(code);
+      }
+      this.keysDown.add(code);
+    };
+
+    this._onKeyUp = (event) => {
+      this.keysDown.delete(event.code);
+    };
+
+    this._onBlur = () => {
+      this.keysDown.clear();
+      this.keysPressed.clear();
+    };
+
+    window.addEventListener("keydown", this._onKeyDown);
+    window.addEventListener("keyup", this._onKeyUp);
+    window.addEventListener("blur", this._onBlur);
+  }
+
+  /** Returns true while the given key code is held down. */
+  isDown(code) {
+    return this.keysDown.has(code);
+  }
+
+  /** Returns true only on the frame the given key code was pressed. */
+  wasPressed(code) {
+    return this.keysPressed.has(code);
+  }
+
+  /** Clears single-frame pressed keys at the end of each update tick. */
+  endFrame() {
+    this.keysPressed.clear();
+  }
+
+  /** Removes attached event listeners if the game instance is torn down. */
+  destroy() {
+    window.removeEventListener("keydown", this._onKeyDown);
+    window.removeEventListener("keyup", this._onKeyUp);
+    window.removeEventListener("blur", this._onBlur);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   3. Game State Initialization
+   -------------------------------------------------------------------------- */
+
+/**
+ * Holds all mutable runtime state for Granary Thermopile.
+ */
+class GameState {
+  constructor() {
+    this.unlockedLevel = 1;
+    this.completedLevels = new Set();
+    this.settings = {
+      volume: 70,
+      sfxEnabled: true,
+      ambientParticles: true,
+      showTelemetry: true,
+    };
+
+    this.loadSettings();
+    this.loadProgress();
+    this.reset();
+  }
+
+  /** Resets session state variables to initial defaults while preserving progression. */
+  reset() {
+    this.mode = GAME_STATES.TITLE;
+    this.menuScreen = "main";
+    this.currentLevel = 1;
+    this.elapsedTime = 0;
+    this.sessionTime = 0;
+    this.frameCount = 0;
+    this.fps = 0;
+    this.showDebug = this.settings.showTelemetry;
+    this.lastUnlockMessage = "";
+
+    // Core game resource placeholders for future phases
+    this.thermopileTemp = 312.4;
+    this.granaryReserves = 100;
+    this.currentSector = LEVELS[0].sector;
+
+    // Placeholder explorer state positioned cleanly on the central deck
+    this.player = {
+      x: CONFIG.LOGICAL_WIDTH * 0.5,
+      y: 590,
+      radius: 17,
+      speed: 250,
+    };
+
+    // Entity collections ready for upcoming systems
+    this.entities = [];
+  }
+
+  /** Prepares state for playing a specific unlocked level (1..7). */
+  setLevel(levelNumber) {
+    const levelInfo = LEVELS[levelNumber - 1] || LEVELS[0];
+    this.currentLevel = levelInfo.number;
+    this.currentSector = levelInfo.sector;
+    this.sessionTime = 0;
+    this.thermopileTemp = 305 + levelInfo.number * 7.2;
+    this.granaryReserves = 100;
+    this.player.x = CONFIG.LOGICAL_WIDTH * 0.5;
+    this.player.y = 590;
+  }
+
+  /** Marks the given level completed and unlocks the next sequential level. */
+  completeLevel(levelNumber) {
+    this.completedLevels.add(levelNumber);
+    let newlyUnlocked = null;
+
+    if (levelNumber >= this.unlockedLevel && levelNumber < LEVELS.length) {
+      this.unlockedLevel = levelNumber + 1;
+      newlyUnlocked = this.unlockedLevel;
+    }
+
+    this.saveProgress();
+    return newlyUnlocked;
+  }
+
+  /** Resets unlocked level progress back to only Level 1 unlocked. */
+  resetProgress() {
+    this.unlockedLevel = 1;
+    this.completedLevels.clear();
+    this.saveProgress();
+  }
+
+  saveProgress() {
+    try {
+      const payload = {
+        unlockedLevel: this.unlockedLevel,
+        completedLevels: Array.from(this.completedLevels),
+      };
+      window.localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors in restricted browser modes
+    }
+  }
+
+  loadProgress() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEYS.PROGRESS);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      const maxLevel = LEVELS.length;
+      if (typeof parsed.unlockedLevel === "number") {
+        this.unlockedLevel = Math.max(1, Math.min(maxLevel, Math.floor(parsed.unlockedLevel)));
+      }
+      if (Array.isArray(parsed.completedLevels)) {
+        this.completedLevels = new Set(
+          parsed.completedLevels.filter((n) => Number.isInteger(n) && n >= 1 && n <= maxLevel)
+        );
+      }
+    } catch {
+      this.unlockedLevel = 1;
+      this.completedLevels = new Set();
+    }
+  }
+
+  saveSettings() {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(this.settings));
+    } catch {
+      // Ignore storage errors in restricted browser modes
+    }
+  }
+
+  loadSettings() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed.volume === "number") {
+        this.settings.volume = Math.max(0, Math.min(100, parsed.volume));
+      }
+      if (typeof parsed.sfxEnabled === "boolean") {
+        this.settings.sfxEnabled = parsed.sfxEnabled;
+      }
+      if (typeof parsed.ambientParticles === "boolean") {
+        this.settings.ambientParticles = parsed.ambientParticles;
+      }
+      if (typeof parsed.showTelemetry === "boolean") {
+        this.settings.showTelemetry = parsed.showTelemetry;
+      }
+    } catch {
+      // Keep default settings
+    }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   4. Reusable Cartoon & Pixel-Inspired Drawing Utilities
+   -------------------------------------------------------------------------- */
+
+const DrawUtils = {
+  /**
+   * Draws a crisp outlined rectangle with optional stepped top highlight.
+   */
+  outlinedRect(ctx, x, y, w, h, fill, stroke = CONFIG.COLORS.metalOutline, lineWidth = 2, highlight = null) {
+    const px = Math.round(x);
+    const py = Math.round(y);
+    const pw = Math.round(w);
+    const ph = Math.round(h);
+
+    ctx.fillStyle = fill;
+    ctx.fillRect(px, py, pw, ph);
+
+    if (highlight) {
+      ctx.fillStyle = highlight;
+      ctx.fillRect(px + 2, py + 2, Math.max(0, pw - 4), Math.min(4, ph - 4));
+    }
+
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    ctx.strokeRect(px, py, pw, ph);
+  },
+
+  /**
+   * Draws a metallic plate with corner/edge rivets for industrial crispness.
+   */
+  rivetedPlate(ctx, x, y, w, h, fill, highlight, stroke = CONFIG.COLORS.metalOutline, rivetStep = 28) {
+    this.outlinedRect(ctx, x, y, w, h, fill, stroke, 2, highlight);
+
+    ctx.fillStyle = CONFIG.COLORS.metalHighlight;
+    const margin = 6;
+    for (let rx = x + margin; rx <= x + w - margin; rx += rivetStep) {
+      ctx.fillRect(Math.round(rx) - 1, Math.round(y + margin) - 1, 3, 3);
+      if (h > 22) {
+        ctx.fillRect(Math.round(rx) - 1, Math.round(y + h - margin) - 2, 3, 3);
+      }
+    }
+  },
+
+  /**
+   * Draws a weathered timber beam with subtle pixel-style wood grain notches.
+   */
+  timberBeam(ctx, x, y, w, h, horizontal = true) {
+    const C = CONFIG.COLORS;
+    this.outlinedRect(ctx, x, y, w, h, C.woodMid, C.woodOutline, 2, C.woodLight);
+
+    ctx.fillStyle = C.woodDark;
+    if (horizontal) {
+      for (let gx = x + 14; gx < x + w - 16; gx += 36) {
+        ctx.fillRect(Math.round(gx), Math.round(y + h * 0.55), 14, 2);
+      }
+    } else {
+      for (let gy = y + 14; gy < y + h - 16; gy += 32) {
+        ctx.fillRect(Math.round(x + w * 0.48), Math.round(gy), 2, 12);
+      }
+    }
+  },
+
+  /**
+   * Draws an industrial toothed gear at (cx, cy).
+   */
+  gear(ctx, cx, cy, outerR, innerR, teeth, angle, fill, rimFill, stroke = CONFIG.COLORS.metalOutline) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+
+    ctx.beginPath();
+    const step = (Math.PI * 2) / teeth;
+    for (let i = 0; i < teeth; i += 1) {
+      const a0 = i * step;
+      const a1 = a0 + step * 0.22;
+      const a2 = a0 + step * 0.5;
+      const a3 = a0 + step * 0.72;
+
+      const rRoot = outerR - 8;
+      if (i === 0) {
+        ctx.moveTo(Math.cos(a0) * rRoot, Math.sin(a0) * rRoot);
+      } else {
+        ctx.lineTo(Math.cos(a0) * rRoot, Math.sin(a0) * rRoot);
+      }
+      ctx.lineTo(Math.cos(a1) * outerR, Math.sin(a1) * outerR);
+      ctx.lineTo(Math.cos(a2) * outerR, Math.sin(a2) * outerR);
+      ctx.lineTo(Math.cos(a3) * rRoot, Math.sin(a3) * rRoot);
+    }
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Inner rim and spokes
+    ctx.beginPath();
+    ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+    ctx.fillStyle = rimFill;
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 3;
+    for (let s = 0; s < 4; s += 1) {
+      const sa = (s * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(sa) * innerR, Math.sin(sa) * innerR);
+      ctx.stroke();
+    }
+
+    // Center hub
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(5, innerR * 0.3), 0, Math.PI * 2);
+    ctx.fillStyle = CONFIG.COLORS.metalHighlight;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.restore();
+  },
+
+  /**
+   * Draws a diagonal warm golden light shaft from upper skylights.
+   */
+  lightShaft(ctx, xTop, wTop, xBot, wBot, yTop, yBot, intensity = 0.14) {
+    const grad = ctx.createLinearGradient(xTop, yTop, xBot, yBot);
+    grad.addColorStop(0, `rgba(255, 224, 138, ${intensity})`);
+    grad.addColorStop(0.6, `rgba(243, 197, 86, ${intensity * 0.45})`);
+    grad.addColorStop(1, "rgba(243, 197, 86, 0)");
+
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(xTop, yTop);
+    ctx.lineTo(xTop + wTop, yTop);
+    ctx.lineTo(xBot + wBot, yBot);
+    ctx.lineTo(xBot, yBot);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  },
+};
+
+/* --------------------------------------------------------------------------
+   5. Reusable Environment Objects
+   -------------------------------------------------------------------------- */
+
+/**
+ * Large side-view industrial grain silo with conical hopper, sight-glass,
+ * structural banding, ladder, and optional thermopile heating collars.
+ */
+class GrainSilo {
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.width = options.width;
+    this.height = options.height;
+    this.grainLevel = options.grainLevel ?? 0.72;
+    this.hasHeaterBands = options.hasHeaterBands ?? true;
+    this.hasLadder = options.hasLadder ?? true;
+    this.label = options.label || "";
+  }
+
+  draw(ctx, time) {
+    const C = CONFIG.COLORS;
+    const { x, y, width, height } = this;
+    const coneTopH = 34;
+    const hopperH = 44;
+    const bodyY = y + coneTopH;
+    const bodyH = height - coneTopH - hopperH;
+
+    ctx.save();
+
+    // Conical roof cap
+    ctx.beginPath();
+    ctx.moveTo(x - 6, bodyY);
+    ctx.lineTo(x + width * 0.5, y);
+    ctx.lineTo(x + width + 6, bodyY);
+    ctx.closePath();
+    ctx.fillStyle = C.metalMid;
+    ctx.fill();
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Roof vent turret
+    DrawUtils.outlinedRect(ctx, x + width * 0.5 - 14, y - 14, 28, 16, C.metalDark, C.metalOutline, 2, C.metalLight);
+
+    // Cylindrical silo body with stepped 3-tone shading
+    DrawUtils.outlinedRect(ctx, x, bodyY, width, bodyH, C.metalMid, C.metalOutline, 2.5);
+    ctx.fillStyle = C.metalLight;
+    ctx.fillRect(x + 12, bodyY + 2, Math.floor(width * 0.24), bodyH - 4);
+    ctx.fillStyle = C.metalDark;
+    ctx.fillRect(x + Math.floor(width * 0.72), bodyY + 2, Math.floor(width * 0.26), bodyH - 4);
+
+    // Horizontal corrugated seam ribs
+    ctx.fillStyle = C.metalOutline;
+    for (let ry = bodyY + 34; ry < bodyY + bodyH - 12; ry += 34) {
+      ctx.fillRect(x + 2, ry, width - 4, 2);
+      ctx.fillStyle = C.metalHighlight;
+      ctx.fillRect(x + 6, ry + 2, width * 0.35, 1);
+      ctx.fillStyle = C.metalOutline;
+    }
+
+    // Glowing orange thermopile heater bands around silo waist
+    if (this.hasHeaterBands) {
+      const pulse = 0.65 + 0.35 * Math.sin(time * 3.1 + x * 0.02);
+      [0.32, 0.68].forEach((ratio) => {
+        const bandY = bodyY + bodyH * ratio;
+        DrawUtils.outlinedRect(ctx, x - 3, bandY, width + 6, 12, C.metalDark, C.metalOutline, 2);
+        ctx.fillStyle = `rgba(255, 118, 28, ${0.45 + 0.45 * pulse})`;
+        ctx.fillRect(x + 6, bandY + 4, width - 12, 4);
+      });
+    }
+
+    // Golden grain level sight-glass window
+    const glassW = 18;
+    const glassH = Math.max(48, bodyH * 0.58);
+    const glassX = x + width * 0.5 - glassW * 0.5;
+    const glassY = bodyY + (bodyH - glassH) * 0.5;
+    DrawUtils.outlinedRect(ctx, glassX, glassY, glassW, glassH, "#120e0b", C.metalOutline, 2);
+
+    const fillH = Math.max(8, (glassH - 6) * this.grainLevel);
+    const fillY = glassY + glassH - 3 - fillH;
+    ctx.fillStyle = C.grainMid;
+    ctx.fillRect(glassX + 3, fillY, glassW - 6, fillH);
+    ctx.fillStyle = C.grainBright;
+    ctx.fillRect(glassX + 3, fillY, glassW - 6, 5);
+
+    // Conical bottom hopper
+    const hopperY = bodyY + bodyH;
+    ctx.beginPath();
+    ctx.moveTo(x + 2, hopperY);
+    ctx.lineTo(x + width - 2, hopperY);
+    ctx.lineTo(x + width * 0.65, hopperY + hopperH);
+    ctx.lineTo(x + width * 0.35, hopperY + hopperH);
+    ctx.closePath();
+    ctx.fillStyle = C.metalDark;
+    ctx.fill();
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Side access ladder
+    if (this.hasLadder) {
+      const lx = x + width - 18;
+      ctx.strokeStyle = C.woodTrim;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(lx, bodyY + 10);
+      ctx.lineTo(lx, bodyY + bodyH - 8);
+      ctx.moveTo(lx + 11, bodyY + 10);
+      ctx.lineTo(lx + 11, bodyY + bodyH - 8);
+      for (let rungY = bodyY + 20; rungY < bodyY + bodyH - 12; rungY += 16) {
+        ctx.moveTo(lx, rungY);
+        ctx.lineTo(lx + 11, rungY);
+      }
+      ctx.stroke();
+    }
+
+    // Stenciled silo ID badge
+    if (this.label) {
+      ctx.fillStyle = C.grainBright;
+      ctx.font = "700 12px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(this.label, x + width * 0.5, bodyY + 22);
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Walkable terraced wooden-and-metallic grain storage platform.
+ * Uses a bright, readable top lip so playable ledges stand out clearly.
+ */
+class TerracedPlatform {
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.width = options.width;
+    this.deckHeight = options.deckHeight ?? 20;
+    this.supportHeight = options.supportHeight ?? 90;
+    this.hasRailing = options.hasRailing ?? true;
+    this.style = options.style ?? "hybrid"; // "hybrid" | "wood" | "metal"
+  }
+
+  draw(ctx) {
+    const C = CONFIG.COLORS;
+    const { x, y, width, deckHeight, supportHeight } = this;
+
+    ctx.save();
+
+    // Background support posts & diagonal struts
+    const postPositions = [x + 18, x + width - 30];
+    if (width > 260) {
+      postPositions.splice(1, 0, x + width * 0.5 - 6);
+    }
+
+    postPositions.forEach((px) => {
+      DrawUtils.timberBeam(ctx, px, y + deckHeight - 2, 12, supportHeight, false);
+    });
+
+    // Diagonal iron cross-braces
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(x + 24, y + deckHeight + 4);
+    ctx.lineTo(x + 76, y + deckHeight + Math.min(54, supportHeight * 0.65));
+    ctx.moveTo(x + width - 24, y + deckHeight + 4);
+    ctx.lineTo(x + width - 76, y + deckHeight + Math.min(54, supportHeight * 0.65));
+    ctx.stroke();
+
+    ctx.strokeStyle = C.metalMid;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Back safety railing (muted behind gameplay lane)
+    if (this.hasRailing) {
+      const railY = y - 28;
+      ctx.strokeStyle = C.metalOutline;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x + 6, railY);
+      ctx.lineTo(x + width - 6, railY);
+      ctx.moveTo(x + 6, railY + 14);
+      ctx.lineTo(x + width - 6, railY + 14);
+      for (let rx = x + 10; rx <= x + width - 10; rx += 56) {
+        ctx.moveTo(rx, railY);
+        ctx.lineTo(rx, y);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = C.metalLight;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // Platform deck surface
+    if (this.style === "metal") {
+      DrawUtils.rivetedPlate(ctx, x, y, width, deckHeight, C.metalMid, C.grainMid, C.metalOutline, 34);
+    } else {
+      // Top timber plank + riveted steel under-girder
+      const woodH = Math.ceil(deckHeight * 0.58);
+      const steelH = deckHeight - woodH;
+      DrawUtils.timberBeam(ctx, x, y, width, woodH, true);
+      DrawUtils.rivetedPlate(ctx, x + 2, y + woodH, width - 4, steelH + 4, C.metalDark, C.metalLight, C.metalOutline, 32);
+
+      // Sunlit golden rim on top edge to keep playable terrace ultra-clear
+      ctx.fillStyle = C.grainBright;
+      ctx.fillRect(x + 2, y + 1, width - 4, 2);
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Industrial grain chute with angled metallic trough and animated falling grain.
+ */
+class GrainChute {
+  constructor(options) {
+    this.x1 = options.x1;
+    this.y1 = options.y1;
+    this.x2 = options.x2;
+    this.y2 = options.y2;
+    this.width = options.width ?? 22;
+    this.pourDrop = options.pourDrop ?? 58;
+  }
+
+  draw(ctx, time) {
+    const C = CONFIG.COLORS;
+    const { x1, y1, x2, y2, width, pourDrop } = this;
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const length = Math.hypot(x2 - x1, y2 - y1);
+
+    ctx.save();
+
+    // Angled chute trough
+    ctx.save();
+    ctx.translate(x1, y1);
+    ctx.rotate(angle);
+    DrawUtils.rivetedPlate(ctx, 0, -width * 0.5, length, width, C.metalMid, C.metalHighlight, C.metalOutline, 30);
+
+    // Animated golden grain pulses sliding inside chute window
+    ctx.fillStyle = C.grainBright;
+    for (let i = 0; i < 4; i += 1) {
+      const progress = ((time * 0.65 + i * 0.25) % 1);
+      const gx = 10 + progress * Math.max(12, length - 28);
+      ctx.fillRect(gx, -3, 12, 6);
+    }
+    ctx.restore();
+
+    // Discharge spout collar
+    DrawUtils.outlinedRect(ctx, x2 - 12, y2 - 8, 24, 20, C.metalDark, C.metalOutline, 2, C.metalLight);
+
+    // Falling golden grain stream into storage bin/conveyor below
+    if (pourDrop > 0) {
+      const streamGrad = ctx.createLinearGradient(x2, y2 + 12, x2, y2 + 12 + pourDrop);
+      streamGrad.addColorStop(0, C.grainGlow);
+      streamGrad.addColorStop(0.7, C.grainBright);
+      streamGrad.addColorStop(1, "rgba(212, 152, 44, 0.15)");
+
+      ctx.fillStyle = streamGrad;
+      ctx.fillRect(x2 - 4, y2 + 12, 8, pourDrop);
+
+      // Animated falling grain flecks
+      ctx.fillStyle = C.grainGlow;
+      for (let i = 0; i < 6; i += 1) {
+        const t = (time * 1.6 + i * 0.17) % 1;
+        const gy = y2 + 12 + t * pourDrop;
+        const gx = x2 + Math.sin(i * 2.1 + time * 5) * 4;
+        ctx.fillRect(Math.round(gx) - 1, Math.round(gy), 3, 4);
+      }
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Industrial belt conveyor with rollers, stanchions, and moving grain mounds.
+ */
+class ConveyorSystem {
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.width = options.width;
+    this.height = options.height ?? 18;
+    this.legHeight = options.legHeight ?? 48;
+    this.direction = options.direction ?? 1; // 1 = right, -1 = left
+    this.speed = options.speed ?? 48;
+  }
+
+  draw(ctx, time) {
+    const C = CONFIG.COLORS;
+    const { x, y, width, height, legHeight, direction, speed } = this;
+    const r = height * 0.5;
+
+    ctx.save();
+
+    // Support stanchions
+    [x + 28, x + width * 0.5, x + width - 28].forEach((lx) => {
+      DrawUtils.outlinedRect(ctx, lx - 5, y + height - 2, 10, legHeight, C.metalDark, C.metalOutline, 2);
+    });
+
+    // Main belt housing
+    DrawUtils.outlinedRect(ctx, x + r, y, width - r * 2, height, C.metalDark, C.metalOutline, 2.5, C.metalMid);
+
+    // Animated belt treads along top & bottom edges
+    const offset = ((time * speed * direction) % 24 + 24) % 24;
+    ctx.fillStyle = C.metalHighlight;
+    for (let tx = x + r + offset; tx < x + width - r - 4; tx += 24) {
+      ctx.fillRect(Math.round(tx), y + 2, 8, 3);
+    }
+
+    // Moving golden grain mounds riding the belt
+    const span = width - 48;
+    for (let m = 0; m < 4; m += 1) {
+      const raw = (time * speed * direction + m * (span / 4));
+      const mx = x + 24 + (((raw % span) + span) % span);
+      ctx.beginPath();
+      ctx.moveTo(mx - 14, y + 1);
+      ctx.quadraticCurveTo(mx, y - 14, mx + 14, y + 1);
+      ctx.closePath();
+      ctx.fillStyle = C.grainMid;
+      ctx.fill();
+      ctx.strokeStyle = C.woodOutline;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.fillStyle = C.grainBright;
+      ctx.fillRect(Math.round(mx - 5), y - 7, 10, 3);
+    }
+
+    // End drive rollers
+    [x + r, x + width - r].forEach((cx, idx) => {
+      ctx.beginPath();
+      ctx.arc(cx, y + r, r + 1, 0, Math.PI * 2);
+      ctx.fillStyle = C.metalLight;
+      ctx.fill();
+      ctx.strokeStyle = C.metalOutline;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Rotating spoke dot
+      const ang = time * 3.5 * direction + idx;
+      ctx.fillStyle = C.energyBright;
+      ctx.fillRect(
+        Math.round(cx + Math.cos(ang) * (r * 0.45)) - 1,
+        Math.round(y + r + Math.sin(ang) * (r * 0.45)) - 1,
+        3,
+        3
+      );
+    });
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Reusable cluster of plump burlap grain sacks and storage barrels/crates.
+ */
+class GrainSackCluster {
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y; // Baseline Y (floor/platform top)
+    this.count = options.count ?? 3;
+    this.hasCrate = options.hasCrate ?? false;
+  }
+
+  draw(ctx) {
+    const C = CONFIG.COLORS;
+    const { x, y, count, hasCrate } = this;
+
+    ctx.save();
+
+    if (hasCrate) {
+      const cx = x - 34;
+      const cy = y - 34;
+      DrawUtils.outlinedRect(ctx, cx, cy, 34, 34, C.woodMid, C.woodOutline, 2, C.woodLight);
+      ctx.strokeStyle = C.woodDark;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + 3, cy + 3);
+      ctx.lineTo(cx + 31, cy + 31);
+      ctx.stroke();
+    }
+
+    // Bottom row sacks + optional stacked top sack
+    const positions = [];
+    for (let i = 0; i < Math.min(count, 2); i += 1) {
+      positions.push({ sx: x + i * 26, sy: y });
+    }
+    if (count >= 3) {
+      positions.push({ sx: x + 13, sy: y - 19 });
+    }
+
+    positions.forEach(({ sx, sy }) => {
+      // Sack body
+      ctx.beginPath();
+      ctx.moveTo(sx + 4, sy);
+      ctx.quadraticCurveTo(sx - 2, sy - 16, sx + 5, sy - 23);
+      ctx.lineTo(sx + 21, sy - 23);
+      ctx.quadraticCurveTo(sx + 28, sy - 16, sx + 22, sy);
+      ctx.closePath();
+      ctx.fillStyle = C.sackMid;
+      ctx.fill();
+      ctx.strokeStyle = C.woodOutline;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Warm top highlight & tied neck
+      ctx.fillStyle = C.sackLight;
+      ctx.fillRect(sx + 6, sy - 20, 12, 5);
+      DrawUtils.outlinedRect(ctx, sx + 9, sy - 27, 8, 5, C.sackShadow, C.woodOutline, 1.5);
+
+      // Grain emblem stripe
+      ctx.fillStyle = C.grainMid;
+      ctx.fillRect(sx + 7, sy - 11, 12, 3);
+    });
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Glowing orange thermopile energy pipework with elbows, collars, and pulsing core.
+ */
+class EnergyPipe {
+  constructor(points, options = {}) {
+    this.points = points;
+    this.width = options.width ?? 12;
+    this.energized = options.energized ?? true;
+    this.phaseOffset = options.phaseOffset ?? 0;
+  }
+
+  draw(ctx, time) {
+    if (this.points.length < 2) return;
+    const C = CONFIG.COLORS;
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Outer dark casing outline
+    this._trace(ctx);
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = this.width + 4;
+    ctx.stroke();
+
+    // Metallic pipe body
+    this._trace(ctx);
+    ctx.strokeStyle = C.metalMid;
+    ctx.lineWidth = this.width;
+    ctx.stroke();
+
+    // Glowing orange energy channel along pipe center
+    if (this.energized) {
+      const pulse = 0.65 + 0.35 * Math.sin(time * 4.2 + this.phaseOffset);
+      this._trace(ctx);
+      ctx.strokeStyle = `rgba(255, 118, 24, ${0.5 + 0.45 * pulse})`;
+      ctx.lineWidth = Math.max(3, this.width * 0.42);
+      ctx.stroke();
+
+      this._trace(ctx);
+      ctx.strokeStyle = `rgba(255, 227, 156, ${0.45 + 0.4 * pulse})`;
+      ctx.lineWidth = Math.max(1.5, this.width * 0.18);
+      ctx.stroke();
+    }
+
+    // Joint collars at waypoints
+    this.points.forEach(([px, py]) => {
+      DrawUtils.outlinedRect(
+        ctx,
+        px - this.width * 0.65,
+        py - this.width * 0.65,
+        this.width * 1.3,
+        this.width * 1.3,
+        C.metalDark,
+        C.metalOutline,
+        2,
+        C.metalHighlight
+      );
+    });
+
+    ctx.restore();
+  }
+
+  _trace(ctx) {
+    ctx.beginPath();
+    ctx.moveTo(this.points[0][0], this.points[0][1]);
+    for (let i = 1; i < this.points.length; i += 1) {
+      ctx.lineTo(this.points[i][0], this.points[i][1]);
+    }
+  }
+}
+
+/**
+ * Ambient golden dust motes & warm thermopile sparks drifting through the hall.
+ */
+class AtmosphericParticles {
+  constructor(count = 48) {
+    this.particles = [];
+    for (let i = 0; i < count; i += 1) {
+      const isSpark = i < 14;
+      this.particles.push({
+        x: isSpark
+          ? CONFIG.LOGICAL_WIDTH * 0.5 + (Math.random() - 0.5) * 180
+          : Math.random() * CONFIG.LOGICAL_WIDTH,
+        y: isSpark
+          ? 280 + Math.random() * 240
+          : 60 + Math.random() * (CONFIG.LOGICAL_HEIGHT - 120),
+        vx: (Math.random() - 0.5) * (isSpark ? 16 : 12),
+        vy: isSpark ? -(18 + Math.random() * 26) : -(4 + Math.random() * 10),
+        size: isSpark ? 2 + Math.random() * 2.5 : 1.5 + Math.random() * 2.5,
+        alpha: 0.25 + Math.random() * 0.55,
+        isSpark,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
+  update(dt) {
+    for (const p of this.particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.phase += dt * 2.4;
+
+      if (p.y < 40) {
+        p.y = p.isSpark ? 510 : CONFIG.LOGICAL_HEIGHT - 70;
+        p.x = p.isSpark
+          ? CONFIG.LOGICAL_WIDTH * 0.5 + (Math.random() - 0.5) * 180
+          : Math.random() * CONFIG.LOGICAL_WIDTH;
+      }
+      if (p.x < 0) p.x = CONFIG.LOGICAL_WIDTH;
+      if (p.x > CONFIG.LOGICAL_WIDTH) p.x = 0;
+    }
+  }
+
+  draw(ctx) {
+    ctx.save();
+    for (const p of this.particles) {
+      const flicker = 0.7 + 0.3 * Math.sin(p.phase);
+      ctx.fillStyle = p.isSpark
+        ? `rgba(255, 157, 59, ${p.alpha * flicker})`
+        : `rgba(255, 226, 138, ${p.alpha * flicker * 0.75})`;
+      ctx.fillRect(Math.round(p.x), Math.round(p.y), Math.ceil(p.size), Math.ceil(p.size));
+    }
+    ctx.restore();
+  }
+}
+
+/* --------------------------------------------------------------------------
+   6. Layered Side-View Grain Elevator Scene
+   -------------------------------------------------------------------------- */
+
+/**
+ * Composes all background, midground, playable architecture, and foreground
+ * atmospheric layers for Granary Thermopile.
+ */
+class EnvironmentScene {
+  constructor() {
+    this.particles = new AtmosphericParticles(52);
+
+    // Reusable primary silos
+    this.silos = [
+      new GrainSilo({
+        x: 68,
+        y: 128,
+        width: 152,
+        height: 410,
+        grainLevel: 0.82,
+        hasHeaterBands: true,
+        label: "SILO-01",
+      }),
+      new GrainSilo({
+        x: 1054,
+        y: 150,
+        width: 146,
+        height: 365,
+        grainLevel: 0.64,
+        hasHeaterBands: true,
+        label: "SILO-02",
+      }),
+    ];
+
+    // Terraced grain storage platforms keeping clear traversal lanes
+    this.platforms = [
+      new TerracedPlatform({
+        x: 248,
+        y: 332,
+        width: 245,
+        deckHeight: 20,
+        supportHeight: 112,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 280,
+        y: 454,
+        width: 255,
+        deckHeight: 20,
+        supportHeight: 154,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 785,
+        y: 304,
+        width: 245,
+        deckHeight: 20,
+        supportHeight: 138,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 745,
+        y: 446,
+        width: 270,
+        deckHeight: 20,
+        supportHeight: 162,
+        style: "metal",
+      }),
+    ];
+
+    // Industrial grain chutes feeding terraces and conveyors
+    this.chutes = [
+      new GrainChute({ x1: 185, y1: 248, x2: 312, y2: 314, width: 22, pourDrop: 0 }),
+      new GrainChute({ x1: 425, y1: 352, x2: 472, y2: 432, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 1110, y1: 512, x2: 1018, y2: 552, width: 22, pourDrop: 38 }),
+    ];
+
+    // Active conveyor belts
+    this.conveyors = [
+      new ConveyorSystem({ x: 84, y: 570, width: 320, height: 18, legHeight: 40, direction: 1, speed: 46 }),
+      new ConveyorSystem({ x: 816, y: 428, width: 192, height: 16, legHeight: 0, direction: -1, speed: 38 }),
+    ];
+
+    // Glowing orange thermopile energy pipe network
+    this.pipes = [
+      new EnergyPipe([[640, 290], [640, 224], [470, 224], [470, 260], [220, 260]], { width: 12, phaseOffset: 0.2 }),
+      new EnergyPipe([[640, 290], [640, 224], [835, 224], [835, 250], [1054, 250]], { width: 12, phaseOffset: 1.4 }),
+      new EnergyPipe([[576, 476], [516, 476], [516, 610]], { width: 10, phaseOffset: 2.1 }),
+      new EnergyPipe([[704, 476], [764, 476], [764, 610]], { width: 10, phaseOffset: 2.8 }),
+    ];
+
+    // Grain sack clusters & crates across terraces and main deck
+    this.sackClusters = [
+      new GrainSackCluster({ x: 274, y: 332, count: 3, hasCrate: true }),
+      new GrainSackCluster({ x: 310, y: 454, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 818, y: 304, count: 3, hasCrate: true }),
+      new GrainSackCluster({ x: 422, y: 608, count: 3, hasCrate: true }),
+      new GrainSackCluster({ x: 938, y: 608, count: 3, hasCrate: false }),
+    ];
+  }
+
+  update(dt) {
+    this.particles.update(dt);
+  }
+
+  /**
+   * Renders all environment layers with subtle camera parallax driven by player position.
+   */
+  draw(ctx, state) {
+    const time = state.elapsedTime;
+    const parallaxNorm = (state.player.x - CONFIG.LOGICAL_WIDTH * 0.5) / (CONFIG.LOGICAL_WIDTH * 0.5);
+
+    this._drawBackdropAndSkylights(ctx, time, parallaxNorm * -8);
+    this._drawFarSilhouettes(ctx, time, parallaxNorm * -18);
+    this._drawMidgroundMachinery(ctx, time, parallaxNorm * -30);
+
+    // Main foreground architecture & gameplay deck
+    this._drawMainStructure(ctx, time);
+
+    // Atmospheric golden dust & sparks (respects Settings toggle)
+    if (state.settings.ambientParticles) {
+      this.particles.draw(ctx);
+    }
+
+    // Subtle foreground girder corners framing the elevator hall
+    this._drawForegroundFrame(ctx);
+  }
+
+  /** Layer 0: Warm industrial hall walls, roof trusses & golden skylights. */
+  _drawBackdropAndSkylights(ctx, time, pxOffset) {
+    const C = CONFIG.COLORS;
+    const W = CONFIG.LOGICAL_WIDTH;
+    const H = CONFIG.LOGICAL_HEIGHT;
+
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+    skyGrad.addColorStop(0, C.skyTop);
+    skyGrad.addColorStop(0.55, C.skyMid);
+    skyGrad.addColorStop(1, C.skyHorizon);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.translate(pxOffset, 0);
+
+    // Upper clerestory glowing amber windows
+    const windowXs = [190, 440, 740, 990];
+    windowXs.forEach((wx) => {
+      DrawUtils.outlinedRect(ctx, wx, 24, 118, 62, "#f3c556", C.metalOutline, 3);
+      ctx.fillStyle = "rgba(255, 240, 186, 0.72)";
+      ctx.fillRect(wx + 6, 30, 106, 50);
+
+      // Mullion grid inside window
+      ctx.fillStyle = C.metalDark;
+      ctx.fillRect(wx + 57, 24, 4, 62);
+      ctx.fillRect(wx, 53, 118, 4);
+    });
+
+    // Overhead pitched steel roof trusses
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(-40, 108);
+    ctx.lineTo(W + 40, 108);
+    for (let tx = 0; tx <= W + 60; tx += 120) {
+      ctx.moveTo(tx, 0);
+      ctx.lineTo(tx, 108);
+      ctx.moveTo(tx, 108);
+      ctx.lineTo(tx + 60, 18);
+      ctx.lineTo(tx + 120, 108);
+    }
+    ctx.stroke();
+
+    // Diagonal golden sunbeams pouring from skylights
+    const shimmer = 0.015 * Math.sin(time * 0.9);
+    DrawUtils.lightShaft(ctx, 195, 108, 330, 210, 86, 620, 0.13 + shimmer);
+    DrawUtils.lightShaft(ctx, 445, 108, 560, 220, 86, 620, 0.16 + shimmer);
+    DrawUtils.lightShaft(ctx, 745, 108, 650, 220, 86, 620, 0.14 - shimmer);
+    DrawUtils.lightShaft(ctx, 995, 108, 880, 200, 86, 620, 0.11 + shimmer);
+
+    ctx.restore();
+  }
+
+  /** Layer 1: Distant hazy silhouettes of towering elevator legs & silos. */
+  _drawFarSilhouettes(ctx, time, pxOffset) {
+    const C = CONFIG.COLORS;
+    ctx.save();
+    ctx.translate(pxOffset, 0);
+
+    ctx.fillStyle = C.farSilhouette;
+    // Tall background grain elevator towers & bridge
+    ctx.fillRect(280, 130, 74, 470);
+    ctx.fillRect(380, 175, 92, 425);
+    ctx.fillRect(830, 150, 84, 450);
+    ctx.fillRect(940, 190, 68, 410);
+    ctx.fillRect(260, 150, 760, 24);
+
+    // Distant rotating rooftop ventilator turbines
+    [317, 872].forEach((tx, idx) => {
+      DrawUtils.gear(ctx, tx, 118, 22, 12, 8, time * 0.5 + idx, "#261c1a", C.farSilhouette, "#120d0d");
+    });
+
+    ctx.restore();
+  }
+
+  /** Layer 2: Midground dark metallic machinery, interlocking gears & boilers. */
+  _drawMidgroundMachinery(ctx, time, pxOffset) {
+    const C = CONFIG.COLORS;
+    ctx.save();
+    ctx.translate(pxOffset, 0);
+
+    // Midground interlocking gears behind central hall
+    DrawUtils.gear(ctx, 420, 240, 56, 36, 14, time * 0.45, C.metalDark, C.midSilhouette);
+    DrawUtils.gear(ctx, 498, 286, 38, 22, 10, -time * 0.63 + 0.25, C.metalDark, C.midSilhouette);
+
+    DrawUtils.gear(ctx, 855, 228, 52, 32, 12, -time * 0.42, C.metalDark, C.midSilhouette);
+    DrawUtils.gear(ctx, 784, 274, 34, 20, 10, time * 0.65, C.metalDark, C.midSilhouette);
+
+    // Midground vertical bucket-elevator shaft behind central thermopile
+    DrawUtils.outlinedRect(ctx, 568, 110, 144, 498, "#1b1615", C.metalOutline, 2);
+    ctx.fillStyle = "#261f1d";
+    ctx.fillRect(584, 118, 112, 480);
+
+    // Moving bucket elevator cups inside central shaft
+    ctx.fillStyle = C.metalMid;
+    for (let i = 0; i < 6; i += 1) {
+      const by = 140 + ((i * 75 + time * 42) % 440);
+      ctx.fillRect(592, by, 18, 10);
+      ctx.fillStyle = C.grainMid;
+      ctx.fillRect(594, by - 3, 14, 4);
+      ctx.fillStyle = C.metalMid;
+    }
+
+    ctx.restore();
+  }
+
+  /** Layer 3: Main playable granary structures, silos, terraces & thermopile core. */
+  _drawMainStructure(ctx, time) {
+    // Energy pipes first so they sit cleanly against machinery behind platforms
+    this.pipes.forEach((pipe) => pipe.draw(ctx, time));
+
+    // Primary silos
+    this.silos.forEach((silo) => silo.draw(ctx, time));
+
+    // Central Granary Thermopile Core
+    this._drawCentralThermopile(ctx, time);
+
+    // Grain chutes & terraced platforms
+    this.chutes.forEach((chute) => chute.draw(ctx, time));
+    this.platforms.forEach((platform) => platform.draw(ctx));
+
+    // Main heavy timber & steel granary floor
+    this._drawMainFloor(ctx, time);
+
+    // Conveyors & storage equipment
+    this.conveyors.forEach((conveyor) => conveyor.draw(ctx, time));
+    this.sackClusters.forEach((cluster) => cluster.draw(ctx));
+    this._drawWeighingStation(ctx, 696, 608);
+  }
+
+  /** Draws the centerpiece Granary Thermopile reactor assembly. */
+  _drawCentralThermopile(ctx, time) {
+    const C = CONFIG.COLORS;
+    const cx = CONFIG.LOGICAL_WIDTH * 0.5;
+    const cy = 398;
+    const pulse = 0.72 + 0.28 * Math.sin(time * 3.4);
+
+    ctx.save();
+
+    // Ambient warm orange radial aura behind core
+    const aura = ctx.createRadialGradient(cx, cy, 16, cx, cy, 136);
+    aura.addColorStop(0, `rgba(255, 118, 24, ${0.42 * pulse})`);
+    aura.addColorStop(0.55, `rgba(212, 102, 24, ${0.18 * pulse})`);
+    aura.addColorStop(1, "rgba(212, 102, 24, 0)");
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 136, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Heavy iron pedestal base (leaves center floor walkable in front)
+    DrawUtils.rivetedPlate(ctx, cx - 68, 466, 136, 46, C.metalDark, C.metalLight, C.metalOutline, 28);
+    DrawUtils.outlinedRect(ctx, cx - 52, 512, 104, 96, "#181515", C.metalOutline, 2);
+
+    // Core housing frame
+    DrawUtils.rivetedPlate(ctx, cx - 54, cy - 110, 108, 178, C.metalMid, C.metalHighlight, C.metalOutline, 26);
+
+    // Glowing orange thermal core chamber
+    DrawUtils.outlinedRect(ctx, cx - 32, cy - 86, 64, 130, "#1d0903", C.metalOutline, 2.5);
+
+    const coreGrad = ctx.createLinearGradient(cx, cy - 84, cx, cy + 42);
+    coreGrad.addColorStop(0, C.energyBright);
+    coreGrad.addColorStop(0.5, C.energyHot);
+    coreGrad.addColorStop(1, C.energyCore);
+    ctx.fillStyle = coreGrad;
+    ctx.globalAlpha = 0.8 + 0.2 * pulse;
+    ctx.fillRect(cx - 26, cy - 80, 52, 118);
+    ctx.globalAlpha = 1;
+
+    // Copper heat-exchanger coil fins across the glowing core
+    for (let fy = cy - 68; fy <= cy + 28; fy += 24) {
+      DrawUtils.outlinedRect(ctx, cx - 40, fy, 80, 9, C.woodTrim, C.metalOutline, 2, C.grainBright);
+    }
+
+    // Top pressure dome & analog gauge
+    DrawUtils.outlinedRect(ctx, cx - 38, cy - 132, 76, 24, C.metalDark, C.metalOutline, 2, C.metalLight);
+    ctx.beginPath();
+    ctx.arc(cx, cy - 120, 12, 0, Math.PI * 2);
+    ctx.fillStyle = C.textPrimary;
+    ctx.fill();
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Oscillating gauge needle
+    const needleAngle = -Math.PI * 0.75 + (Math.sin(time * 2.1) * 0.35 + 0.45) * Math.PI;
+    ctx.strokeStyle = C.energyDeep;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 120);
+    ctx.lineTo(cx + Math.cos(needleAngle) * 8, cy - 120 + Math.sin(needleAngle) * 8);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /** Draws a small industrial grain-weighing hopper & control lever on the floor. */
+  _drawWeighingStation(ctx, x, y) {
+    const C = CONFIG.COLORS;
+    ctx.save();
+    DrawUtils.outlinedRect(ctx, x, y - 38, 42, 38, C.metalMid, C.metalOutline, 2, C.metalHighlight);
+    DrawUtils.outlinedRect(ctx, x + 8, y - 54, 26, 16, C.woodMid, C.woodOutline, 2);
+    // Glowing orange status lamp
+    ctx.fillStyle = C.energyBright;
+    ctx.fillRect(x + 17, y - 28, 8, 8);
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x + 17, y - 28, 8, 8);
+    ctx.restore();
+  }
+
+  /** Draws the main playable floor spanning the bottom of the elevator hall. */
+  _drawMainFloor(ctx, time) {
+    const C = CONFIG.COLORS;
+    const W = CONFIG.LOGICAL_WIDTH;
+    const floorY = 608;
+
+    // Top walkable timber & steel deck
+    DrawUtils.timberBeam(ctx, 0, floorY, W, 16, true);
+    ctx.fillStyle = C.grainBright;
+    ctx.fillRect(0, floorY + 1, W, 2);
+
+    // Heavy riveted girder apron
+    DrawUtils.rivetedPlate(ctx, 0, floorY + 16, W, 34, C.metalDark, C.metalLight, C.metalOutline, 48);
+
+    // Sub-floor foundation & glowing orange thermal vents
+    ctx.fillStyle = "#100d0c";
+    ctx.fillRect(0, floorY + 50, W, CONFIG.LOGICAL_HEIGHT - (floorY + 50));
+
+    const pulse = 0.6 + 0.4 * Math.sin(time * 3.0);
+    for (let vx = 160; vx <= W - 200; vx += 280) {
+      DrawUtils.outlinedRect(ctx, vx, floorY + 24, 68, 18, "#160a05", C.metalOutline, 2);
+      ctx.fillStyle = `rgba(255, 112, 24, ${0.45 + 0.45 * pulse})`;
+      for (let slot = 6; slot < 60; slot += 12) {
+        ctx.fillRect(vx + slot, floorY + 28, 6, 10);
+      }
+    }
+  }
+
+  /** Layer 4: Extreme-edge dark girders to frame the side-view scene cleanly. */
+  _drawForegroundFrame(ctx) {
+    const C = CONFIG.COLORS;
+    const W = CONFIG.LOGICAL_WIDTH;
+
+    ctx.save();
+    ctx.fillStyle = "#0e0c0d";
+    ctx.fillRect(0, 0, 26, CONFIG.LOGICAL_HEIGHT);
+    ctx.fillRect(W - 26, 0, 26, CONFIG.LOGICAL_HEIGHT);
+
+    // Diagonal top corner gusset brackets
+    ctx.beginPath();
+    ctx.moveTo(26, 0);
+    ctx.lineTo(102, 0);
+    ctx.lineTo(26, 76);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(W - 26, 0);
+    ctx.lineTo(W - 102, 0);
+    ctx.lineTo(W - 26, 76);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* --------------------------------------------------------------------------
+   7. Rendering System
+   -------------------------------------------------------------------------- */
+
+/**
+ * Manages responsive HiDPI canvas sizing and draws the current game state.
+ */
+class Renderer {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @param {HTMLElement} container
+   * @param {EnvironmentScene} scene
+   */
+  constructor(canvas, container, scene) {
+    this.canvas = canvas;
+    this.container = container;
+    this.scene = scene;
+    this.ctx = canvas.getContext("2d");
+    this.dpr = 1;
+    this.scale = 1;
+    this.displayWidth = CONFIG.LOGICAL_WIDTH;
+    this.displayHeight = CONFIG.LOGICAL_HEIGHT;
+
+    if (!this.ctx) {
+      throw new Error("Unable to initialize 2D rendering context.");
+    }
+
+    this.resize();
+  }
+
+  /**
+   * Resizes the canvas backing store to match container dimensions and devicePixelRatio
+   * while keeping a consistent logical coordinate space (1280x720).
+   */
+  resize() {
+    const rect = this.container.getBoundingClientRect();
+    const width = Math.max(1, Math.floor(rect.width));
+    const height = Math.max(1, Math.floor(rect.height));
+
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.displayWidth = width;
+    this.displayHeight = height;
+
+    this.canvas.width = Math.floor(width * this.dpr);
+    this.canvas.height = Math.floor(height * this.dpr);
+    this.scale = (width * this.dpr) / CONFIG.LOGICAL_WIDTH;
+  }
+
+  /**
+   * Renders one complete frame using the logical coordinate system.
+   * @param {GameState} state
+   */
+  render(state) {
+    const ctx = this.ctx;
+
+    ctx.save();
+    ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
+
+    // Layered industrial grain elevator world
+    this.scene.draw(ctx, state);
+
+    // Player marker, interaction hints & HUD
+    this._drawPlayerPlaceholder(ctx, state);
+    this._drawCoreInteractionPrompt(ctx, state);
+    this._drawHUD(ctx, state);
+
+    if (state.showDebug && state.mode !== GAME_STATES.TITLE) {
+      this._drawDebugInfo(ctx, state);
+    }
+
+    ctx.restore();
+  }
+
+  /** Shows an in-world prompt when the explorer stands near the Thermopile Core. */
+  _drawCoreInteractionPrompt(ctx, state) {
+    if (state.mode !== GAME_STATES.PLAYING) {
+      return;
+    }
+
+    const dist = Math.hypot(state.player.x - 640, state.player.y - 460);
+    if (dist > 130) {
+      return;
+    }
+
+    const C = CONFIG.COLORS;
+    ctx.save();
+    ctx.textAlign = "center";
+    DrawUtils.outlinedRect(ctx, 488, 232, 304, 34, C.hudBg, C.grainBright, 1.5);
+    ctx.fillStyle = C.grainBright;
+    ctx.font = "700 13px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("Press [E] to Stabilize Core & Complete Level", 640, 254);
+    ctx.restore();
+  }
+
+  /** Draws a high-contrast explorer lantern-bot marker so gameplay position is clear. */
+  _drawPlayerPlaceholder(ctx, state) {
+    if (state.mode === GAME_STATES.TITLE) {
+      return;
+    }
+
+    const C = CONFIG.COLORS;
+    const { x, y, radius } = state.player;
+    const bob = Math.sin(state.elapsedTime * 5.2) * 2;
+
+    ctx.save();
+
+    // Soft ground shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.beginPath();
+    ctx.ellipse(x, y + radius + 1, radius * 0.9, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Warm glowing visor aura
+    const glow = ctx.createRadialGradient(x, y + bob, 4, x, y + bob, radius * 1.9);
+    glow.addColorStop(0, "rgba(255, 226, 138, 0.35)");
+    glow.addColorStop(1, "rgba(255, 118, 24, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y + bob, radius * 1.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Metallic body with crisp cartoon outline
+    ctx.fillStyle = C.metalLight;
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y + bob, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Golden-orange lantern core visor
+    ctx.fillStyle = C.energyBright;
+    ctx.beginPath();
+    ctx.arc(x, y + bob - 1, radius * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = C.grainGlow;
+    ctx.fillRect(Math.round(x - 3), Math.round(y + bob - 4), 4, 4);
+
+    ctx.restore();
+  }
+
+  /** Draws minimal foundational HUD elements. */
+  _drawHUD(ctx, state) {
+    if (state.mode === GAME_STATES.TITLE) {
+      return;
+    }
+
+    const C = CONFIG.COLORS;
+    ctx.save();
+    ctx.fillStyle = C.hudBg;
+    ctx.strokeStyle = C.hudBorder;
+    ctx.lineWidth = 1.5;
+
+    const panelWidth = 382;
+    const panelHeight = 72;
+    ctx.fillRect(36, 20, panelWidth, panelHeight);
+    ctx.strokeRect(36, 20, panelWidth, panelHeight);
+
+    ctx.fillStyle = C.grainBright;
+    ctx.font = "700 15px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(`LVL ${state.currentLevel}  •  ${state.currentSector}`, 52, 46);
+
+    ctx.fillStyle = C.textPrimary;
+    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(
+      `Thermopile: ${state.thermopileTemp.toFixed(1)}°C   |   Reserves: ${state.granaryReserves}%`,
+      52,
+      70
+    );
+    ctx.restore();
+  }
+
+  /** Draws diagnostic telemetry in the top-right corner (toggle with Backquote). */
+  _drawDebugInfo(ctx, state) {
+    ctx.save();
+    ctx.textAlign = "right";
+    ctx.font = "12px Consolas, 'Courier New', monospace";
+    ctx.fillStyle = CONFIG.COLORS.textMuted;
+
+    const lines = [
+      `STATE: ${state.mode.toUpperCase()}`,
+      `FPS: ${state.fps}`,
+      `CANVAS: ${this.displayWidth}x${this.displayHeight} (DPR ${this.dpr.toFixed(2)})`,
+      `LOGICAL: ${CONFIG.LOGICAL_WIDTH}x${CONFIG.LOGICAL_HEIGHT}`,
+    ];
+
+    lines.forEach((line, index) => {
+      ctx.fillText(line, CONFIG.LOGICAL_WIDTH - 38, 34 + index * 18);
+    });
+    ctx.restore();
+  }
+}
+
+/* --------------------------------------------------------------------------
+   9. Menu & Screen Navigation Controller
+   -------------------------------------------------------------------------- */
+
+/**
+ * Manages the Main Menu, Level Selection (7 levels), How to Play, Settings,
+ * Credits, Pause modal, and Level Complete modal over the live Canvas.
+ */
+class MenuController {
+  /**
+   * @param {Game} game
+   * @param {AudioFeedback} audio
+   */
+  constructor(game, audio) {
+    this.game = game;
+    this.audio = audio;
+
+    this.uiLayer = document.getElementById("ui-layer");
+    this.screens = {
+      main: document.getElementById("screen-main"),
+      levels: document.getElementById("screen-levels"),
+      howto: document.getElementById("screen-howto"),
+      settings: document.getElementById("screen-settings"),
+      credits: document.getElementById("screen-credits"),
+      pause: document.getElementById("screen-pause"),
+      complete: document.getElementById("screen-complete"),
+    };
+
+    this.levelGrid = document.getElementById("level-grid");
+    this.unlockedBadge = document.getElementById("levels-unlocked-badge");
+    this.menuProgressTag = document.getElementById("menu-progress-tag");
+    this.hudPauseBtn = document.getElementById("btn-hud-pause");
+
+    this.pauseLevelLabel = document.getElementById("pause-level-label");
+    this.completeSummary = document.getElementById("complete-summary");
+    this.completeUnlockNote = document.getElementById("complete-unlock-note");
+    this.btnNextLevel = document.getElementById("btn-next-level");
+
+    this.volumeSlider = document.getElementById("setting-volume");
+    this.volumeValue = document.getElementById("setting-volume-value");
+    this.sfxToggle = document.getElementById("setting-sfx");
+    this.particlesToggle = document.getElementById("setting-particles");
+    this.telemetryToggle = document.getElementById("setting-telemetry");
+    this.resetStatus = document.getElementById("reset-progress-status");
+
+    this._bindEvents();
+    this.syncSettingsUI();
+    this.renderLevelCards();
+    this.sync();
+  }
+
+  _bindEvents() {
+    // Primary main menu buttons
+    document.getElementById("btn-play").addEventListener("click", () => {
+      this.audio.playStart();
+      this.game.startLevel(1);
+    });
+    document.getElementById("btn-levels").addEventListener("click", () => {
+      this.audio.playClick();
+      this.showMenuScreen("levels");
+    });
+    document.getElementById("btn-howto").addEventListener("click", () => {
+      this.audio.playClick();
+      this.showMenuScreen("howto");
+    });
+    document.getElementById("btn-settings").addEventListener("click", () => {
+      this.audio.playClick();
+      this.showMenuScreen("settings");
+    });
+    document.getElementById("btn-credits").addEventListener("click", () => {
+      this.audio.playClick();
+      this.showMenuScreen("credits");
+    });
+
+    // Back to Main Menu buttons across sub-screens
+    document.querySelectorAll("[data-nav='main']").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.audio.playClick();
+        this.showMenuScreen("main");
+      });
+    });
+
+    // Hover sound feedback across menu buttons
+    document.querySelectorAll(".menu-btn, .hud-pause-btn").forEach((btn) => {
+      btn.addEventListener("mouseenter", () => this.audio.playHover());
+    });
+
+    // In-game quick pause button
+    this.hudPauseBtn.addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.togglePause();
+    });
+
+    // Pause screen actions
+    document.getElementById("btn-resume").addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.togglePause();
+    });
+    document.getElementById("btn-complete-level").addEventListener("click", () => {
+      this.game.completeCurrentLevel();
+    });
+    document.getElementById("btn-restart-level").addEventListener("click", () => {
+      this.audio.playStart();
+      this.game.startLevel(this.game.state.currentLevel);
+    });
+    document.getElementById("btn-pause-levels").addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.returnToMenu("levels");
+    });
+    document.getElementById("btn-pause-menu").addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.returnToMenu("main");
+    });
+
+    // Level complete actions
+    this.btnNextLevel.addEventListener("click", () => {
+      const next = Math.min(LEVELS.length, this.game.state.currentLevel + 1);
+      this.audio.playStart();
+      this.game.startLevel(next);
+    });
+    document.getElementById("btn-complete-levels").addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.returnToMenu("levels");
+    });
+    document.getElementById("btn-complete-menu").addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.returnToMenu("main");
+    });
+
+    // Settings controls
+    this.volumeSlider.addEventListener("input", () => {
+      this.game.state.settings.volume = Number(this.volumeSlider.value);
+      this.game.state.saveSettings();
+      this.syncSettingsUI();
+    });
+
+    this.sfxToggle.addEventListener("click", () => {
+      this.game.state.settings.sfxEnabled = !this.game.state.settings.sfxEnabled;
+      this.game.state.saveSettings();
+      this.syncSettingsUI();
+      if (this.game.state.settings.sfxEnabled) {
+        this.audio.playClick();
+      }
+    });
+
+    this.particlesToggle.addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.state.settings.ambientParticles = !this.game.state.settings.ambientParticles;
+      this.game.state.saveSettings();
+      this.syncSettingsUI();
+    });
+
+    this.telemetryToggle.addEventListener("click", () => {
+      this.audio.playClick();
+      const next = !this.game.state.settings.showTelemetry;
+      this.game.state.settings.showTelemetry = next;
+      this.game.state.showDebug = next;
+      this.game.state.saveSettings();
+      this.syncSettingsUI();
+    });
+
+    document.getElementById("btn-reset-progress").addEventListener("click", () => {
+      this.audio.playClick();
+      this.game.state.resetProgress();
+      this.renderLevelCards();
+      this.resetStatus.textContent = "Progress reset: only Level 1 is unlocked.";
+      setTimeout(() => {
+        this.resetStatus.textContent = "Reset unlocked sectors back to Level 1";
+      }, 2600);
+    });
+  }
+
+  /** Switches active menu sub-screen while staying in TITLE mode. */
+  showMenuScreen(screenName) {
+    this.game.state.menuScreen = screenName;
+    if (screenName === "levels") {
+      this.renderLevelCards();
+    }
+    this.sync();
+  }
+
+  /** Renders all seven level cards with explicit locked, unlocked, and completed states. */
+  renderLevelCards() {
+    const state = this.game.state;
+    this.levelGrid.innerHTML = "";
+
+    LEVELS.forEach((level) => {
+      const isCompleted = state.completedLevels.has(level.number);
+      const isUnlocked = level.number <= state.unlockedLevel;
+
+      const card = document.createElement("button");
+      card.type = "button";
+      card.setAttribute("role", "listitem");
+      card.className = "level-card";
+
+      if (isCompleted) {
+        card.classList.add("is-completed");
+      } else if (!isUnlocked) {
+        card.classList.add("is-locked");
+      }
+
+      card.disabled = !isUnlocked;
+
+      let badgeClass = "level-badge--locked";
+      let badgeText = "LOCKED";
+      let footerText = `Complete Level ${level.number - 1} to unlock`;
+
+      if (isCompleted) {
+        badgeClass = "level-badge--completed";
+        badgeText = "CLEARED";
+        footerText = "Replay Sector →";
+      } else if (isUnlocked) {
+        badgeClass = "level-badge--unlocked";
+        badgeText = "UNLOCKED";
+        footerText = "Enter Sector →";
+      }
+
+      card.innerHTML = `
+        <div>
+          <div class="level-card-top">
+            <span class="level-number">LEVEL 0${level.number}</span>
+            <span class="level-badge ${badgeClass}">${badgeText}</span>
+          </div>
+          <h3 class="level-name">${level.name}</h3>
+          <p class="level-desc">${level.description}</p>
+        </div>
+        <span class="level-cta">${footerText}</span>
+      `;
+
+      if (isUnlocked) {
+        card.addEventListener("mouseenter", () => this.audio.playHover());
+        card.addEventListener("click", () => {
+          this.audio.playStart();
+          this.game.startLevel(level.number);
+        });
+      }
+
+      this.levelGrid.appendChild(card);
+    });
+
+    const unlockedCount = state.unlockedLevel;
+    this.unlockedBadge.textContent = `${unlockedCount} / ${LEVELS.length} Unlocked`;
+    this.menuProgressTag.textContent = `${unlockedCount} / ${LEVELS.length}`;
+  }
+
+  /** Syncs Settings DOM controls with GameState.settings. */
+  syncSettingsUI() {
+    const s = this.game.state.settings;
+    this.volumeSlider.value = String(s.volume);
+    this.volumeValue.textContent = `${s.volume}%`;
+
+    this._setToggleButton(this.sfxToggle, s.sfxEnabled);
+    this._setToggleButton(this.particlesToggle, s.ambientParticles);
+    this._setToggleButton(this.telemetryToggle, this.game.state.showDebug);
+  }
+
+  _setToggleButton(btn, isOn) {
+    btn.setAttribute("aria-pressed", String(isOn));
+    btn.textContent = isOn ? "ON" : "OFF";
+  }
+
+  /** Shows and hides screens to match GameState.mode and GameState.menuScreen. */
+  sync() {
+    const state = this.game.state;
+    Object.values(this.screens).forEach((el) => {
+      if (el) el.hidden = true;
+    });
+
+    this.uiLayer.classList.remove("is-subscreen", "is-playing");
+    this.hudPauseBtn.hidden = state.mode !== GAME_STATES.PLAYING;
+
+    if (state.mode === GAME_STATES.TITLE) {
+      const target = this.screens[state.menuScreen] || this.screens.main;
+      target.hidden = false;
+      if (state.menuScreen !== "main") {
+        this.uiLayer.classList.add("is-subscreen");
+      }
+      this.menuProgressTag.textContent = `${state.unlockedLevel} / ${LEVELS.length}`;
+      return;
+    }
+
+    if (state.mode === GAME_STATES.PLAYING) {
+      this.uiLayer.classList.add("is-playing");
+      return;
+    }
+
+    if (state.mode === GAME_STATES.PAUSED) {
+      this.uiLayer.classList.add("is-subscreen");
+      const info = LEVELS[state.currentLevel - 1] || LEVELS[0];
+      this.pauseLevelLabel.textContent = `Level ${info.number} — ${info.name}`;
+      this.screens.pause.hidden = false;
+      return;
+    }
+
+    if (state.mode === GAME_STATES.LEVEL_COMPLETE) {
+      this.uiLayer.classList.add("is-subscreen");
+      const info = LEVELS[state.currentLevel - 1] || LEVELS[0];
+      this.completeSummary.textContent = `Level ${info.number}: ${info.name} Cleared!`;
+      this.completeUnlockNote.textContent = state.lastUnlockMessage;
+      this.btnNextLevel.hidden = state.currentLevel >= LEVELS.length;
+      this.screens.complete.hidden = false;
+    }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   10. Main Game Controller & Loop
+   -------------------------------------------------------------------------- */
+
+/**
+ * Coordinates the requestAnimationFrame loop, state transitions, and subsystems.
+ */
+class Game {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @param {HTMLElement} container
+   */
+  constructor(canvas, container) {
+    this.canvas = canvas;
+    this.container = container;
+    this.input = new InputManager();
+    this.state = new GameState();
+    this.audio = new AudioFeedback(() => this.state.settings);
+    this.scene = new EnvironmentScene();
+    this.renderer = new Renderer(canvas, container, this.scene);
+    this.menu = new MenuController(this, this.audio);
+
+    this._rafId = null;
+    this._lastTimestamp = 0;
+    this._fpsTimer = 0;
+    this._fpsFrames = 0;
+
+    this._onResize = () => this.renderer.resize();
+    window.addEventListener("resize", this._onResize);
+  }
+
+  /** Starts a specific unlocked level (1..7). */
+  startLevel(levelNumber) {
+    if (levelNumber > this.state.unlockedLevel) {
+      return;
+    }
+    this.state.setLevel(levelNumber);
+    this.state.mode = GAME_STATES.PLAYING;
+    this.menu.sync();
+  }
+
+  /** Toggles between PLAYING and PAUSED states. */
+  togglePause() {
+    if (this.state.mode === GAME_STATES.PLAYING) {
+      this.state.mode = GAME_STATES.PAUSED;
+    } else if (this.state.mode === GAME_STATES.PAUSED) {
+      this.state.mode = GAME_STATES.PLAYING;
+    }
+    this.menu.sync();
+  }
+
+  /** Completes the current level, unlocks the next sequential level, and shows summary. */
+  completeCurrentLevel() {
+    const completed = this.state.currentLevel;
+    const newlyUnlocked = this.state.completeLevel(completed);
+
+    if (newlyUnlocked) {
+      this.state.lastUnlockMessage = `Level ${newlyUnlocked} (${LEVELS[newlyUnlocked - 1].name}) Unlocked!`;
+      this.audio.playUnlock();
+    } else if (completed >= LEVELS.length) {
+      this.state.lastUnlockMessage = "All 7 Granary Thermopile Sectors Cleared!";
+      this.audio.playUnlock();
+    } else {
+      this.state.lastUnlockMessage = `Sector ${completed} Re-stabilized.`;
+      this.audio.playStart();
+    }
+
+    this.state.mode = GAME_STATES.LEVEL_COMPLETE;
+    this.menu.renderLevelCards();
+    this.menu.sync();
+  }
+
+  /** Returns from gameplay/pause to a menu screen ("main" or "levels"). */
+  returnToMenu(screenName = "main") {
+    this.state.mode = GAME_STATES.TITLE;
+    this.state.menuScreen = screenName;
+    if (screenName === "levels") {
+      this.menu.renderLevelCards();
+    }
+    this.menu.sync();
+  }
+
+  /** Starts the main requestAnimationFrame loop. */
+  start() {
+    if (this._rafId !== null) {
+      return;
+    }
+
+    this._lastTimestamp = performance.now();
+    const tick = (timestamp) => {
+      const rawDelta = (timestamp - this._lastTimestamp) / 1000;
+      const dt = Math.min(Math.max(rawDelta, 0), CONFIG.MAX_DELTA_SECONDS);
+      this._lastTimestamp = timestamp;
+
+      this._trackFps(rawDelta);
+      this.update(dt);
+      this.renderer.render(this.state);
+      this.input.endFrame();
+
+      this._rafId = window.requestAnimationFrame(tick);
+    };
+
+    this._rafId = window.requestAnimationFrame(tick);
+  }
+
+  /** Stops the main loop and removes event listeners. */
+  stop() {
+    if (this._rafId !== null) {
+      window.cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    window.removeEventListener("resize", this._onResize);
+    this.input.destroy();
+  }
+
+  /**
+   * Updates game state for the current frame.
+   * @param {number} dt - Clamped delta time in seconds.
+   */
+  update(dt) {
+    this.state.elapsedTime += dt;
+    this.state.frameCount += 1;
+
+    // Keep atmospheric dust and sparks drifting in title & playing modes
+    if (this.state.mode !== GAME_STATES.PAUSED) {
+      this.scene.update(dt);
+    }
+
+    if (this.input.wasPressed("Backquote")) {
+      this.state.showDebug = !this.state.showDebug;
+      this.state.settings.showTelemetry = this.state.showDebug;
+      this.state.saveSettings();
+      this.menu.syncSettingsUI();
+    }
+
+    if (this.state.mode === GAME_STATES.TITLE) {
+      if (this.state.menuScreen !== "main" && this.input.wasPressed("Escape")) {
+        this.audio.playClick();
+        this.menu.showMenuScreen("main");
+      }
+      return;
+    }
+
+    if (this.state.mode === GAME_STATES.LEVEL_COMPLETE) {
+      if (this.input.wasPressed("Escape")) {
+        this.returnToMenu("main");
+      }
+      return;
+    }
+
+    if (this.input.wasPressed("KeyP") || this.input.wasPressed("Escape")) {
+      this.togglePause();
+      return;
+    }
+
+    if (this.state.mode === GAME_STATES.PAUSED) {
+      if (this.input.wasPressed("KeyR")) {
+        this.returnToMenu("main");
+      }
+      return;
+    }
+
+    this.state.sessionTime += dt;
+    this._updatePlayerPlaceholder(dt);
+
+    // Allow completing the level directly in-world by pressing E at the Thermopile Core
+    const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.y - 460);
+    if (distToCore <= 130 && this.input.wasPressed("KeyE")) {
+      this.completeCurrentLevel();
+    }
+  }
+
+  /** Basic 4-directional placeholder movement bounded inside the elevator hall. */
+  _updatePlayerPlaceholder(dt) {
+    let moveX = 0;
+    let moveY = 0;
+
+    if (this.input.isDown("KeyA") || this.input.isDown("ArrowLeft")) moveX -= 1;
+    if (this.input.isDown("KeyD") || this.input.isDown("ArrowRight")) moveX += 1;
+    if (this.input.isDown("KeyW") || this.input.isDown("ArrowUp")) moveY -= 1;
+    if (this.input.isDown("KeyS") || this.input.isDown("ArrowDown")) moveY += 1;
+
+    if (moveX !== 0 && moveY !== 0) {
+      const invSqrt2 = Math.SQRT1_2;
+      moveX *= invSqrt2;
+      moveY *= invSqrt2;
+    }
+
+    const player = this.state.player;
+    player.x += moveX * player.speed * dt;
+    player.y += moveY * player.speed * dt;
+
+    const minX = 26 + player.radius;
+    const maxX = CONFIG.LOGICAL_WIDTH - 26 - player.radius;
+    const minY = 120 + player.radius;
+    const maxY = 608 - player.radius;
+
+    player.x = Math.max(minX, Math.min(maxX, player.x));
+    player.y = Math.max(minY, Math.min(maxY, player.y));
+  }
+
+  /** Samples frames per second once every 0.5 seconds. */
+  _trackFps(rawDelta) {
+    this._fpsFrames += 1;
+    this._fpsTimer += rawDelta;
+
+    if (this._fpsTimer >= 0.5) {
+      this.state.fps = Math.round(this._fpsFrames / this._fpsTimer);
+      this._fpsFrames = 0;
+      this._fpsTimer = 0;
+    }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   11. Application Bootstrap
+   -------------------------------------------------------------------------- */
+
+window.addEventListener("DOMContentLoaded", () => {
+  const canvas = document.getElementById("game-canvas");
+  const container = document.getElementById("canvas-container");
+
+  if (!(canvas instanceof HTMLCanvasElement) || !container) {
+    console.error("Granary Thermopile failed to find required DOM elements.");
+    return;
+  }
+
+  const game = new Game(canvas, container);
+  window.granaryThermopile = game;
+  game.start();
+});
