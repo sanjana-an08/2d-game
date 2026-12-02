@@ -98,13 +98,13 @@ const LEVELS = Object.freeze([
   },
   {
     number: 2,
-    name: "Terraced Loftway",
-    difficulty: "Easy",
-    description: "Traverse timber-and-steel grain terraces above the main hopper.",
-    sector: "Sector 02 • Terraced Loftway",
-    spawn: { x: 640, y: 608 },
+    name: "THE REBOUND CHALLENGE",
+    difficulty: "Beginner",
+    description: "Complicated chute storage room: link angled bumper walls along a longer path to charge the Thermopile.",
+    sector: "THE REBOUND CHALLENGE • Beginner",
+    spawn: { x: 110, y: 608 },
     doors: [
-      { x: 992, y: 304, label: "LOFT-02", requiredThermopiles: [1] },
+      { x: 1165, y: 608, label: "EXIT-02", requiredThermopiles: [0] },
     ],
   },
   {
@@ -3665,7 +3665,9 @@ class EnvironmentScene {
   constructor() {
     this.particles = new AtmosphericParticles(52);
     this.isTutorialRoom = false;
+    this.activeLevelNumber = 0;
     this.tutorialPhase = 1;
+    this.level2Phase = 4;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.selectedBumperIndex = 1;
@@ -3676,18 +3678,21 @@ class EnvironmentScene {
     this.energyPulses = [];
     this.fadingTrails = [];
     this.energySparks = [];
+    this.worldHints = [];
     this.activePathPreview = null;
     this.auxiliaryDoors = [];
 
-    this._setupMainElevatorHall(2);
+    this._setupMainElevatorHall(3);
   }
 
   /**
-   * Builds the full industrial grain elevator hall (used for Title showcase and Levels 2-7).
+   * Builds the full industrial grain elevator hall (used for Title showcase and Levels 3-7).
    */
-  _setupMainElevatorHall(levelNumber = 2) {
+  _setupMainElevatorHall(levelNumber = 3) {
     this.isTutorialRoom = false;
+    this.activeLevelNumber = levelNumber;
     this.tutorialPhase = 0;
+    this.level2Phase = 0;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.silos = [
@@ -3809,7 +3814,9 @@ class EnvironmentScene {
    */
   _setupTutorialRoom() {
     this.isTutorialRoom = true;
+    this.activeLevelNumber = 1;
     this.tutorialPhase = 1;
+    this.level2Phase = 0;
     this.playBounds = { minX: 150, maxX: 1130, minY: 140, floorY: 608 };
 
     // Simple framing grain silos outside the cozy tutorial room walls
@@ -3928,69 +3935,281 @@ class EnvironmentScene {
     return { solids, oneWayPlatforms, chutes: [], platformEdges };
   }
 
+  /**
+   * Builds Level 2 ("THE REBOUND CHALLENGE"): a multi-chute grain storage room
+   * with additional angled bumper walls, a longer 2-rebound puzzle path,
+   * Phases 4-6, and clear visual hints for incorrect reflections.
+   */
+  _setupLevel2Room() {
+    this.isTutorialRoom = false;
+    this.activeLevelNumber = 2;
+    this.tutorialPhase = 0;
+    this.level2Phase = 4;
+    this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
+
+    this.silos = [
+      new GrainSilo({
+        x: 54,
+        y: 128,
+        width: 130,
+        height: 350,
+        grainLevel: 0.86,
+        hasHeaterBands: true,
+        label: "SILO-01",
+      }),
+      new GrainSilo({
+        x: 1096,
+        y: 128,
+        width: 130,
+        height: 350,
+        grainLevel: 0.72,
+        hasHeaterBands: true,
+        label: "SILO-02",
+      }),
+    ];
+
+    // 3 terraced storage platforms
+    this.platforms = [
+      new TerracedPlatform({
+        x: 145,
+        y: 480,
+        width: 220,
+        deckHeight: 20,
+        supportHeight: 128,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 470,
+        y: 394,
+        width: 250,
+        deckHeight: 20,
+        supportHeight: 214,
+        style: "metal",
+      }),
+      new TerracedPlatform({
+        x: 840,
+        y: 472,
+        width: 240,
+        deckHeight: 20,
+        supportHeight: 136,
+        style: "hybrid",
+      }),
+    ];
+
+    // More complicated multi-tier industrial grain chute arrangement
+    this.chutes = [
+      new GrainChute({ x1: 160, y1: 210, x2: 285, y2: 295, width: 22, pourDrop: 0 }),
+      new GrainChute({ x1: 285, y1: 295, x2: 510, y2: 375, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 590, y1: 414, x2: 655, y2: 530, width: 20, pourDrop: 38 }),
+      new GrainChute({ x1: 1120, y1: 475, x2: 1010, y2: 545, width: 22, pourDrop: 38 }),
+    ];
+
+    this.conveyors = [
+      new ConveyorSystem({ x: 420, y: 572, width: 320, height: 18, legHeight: 36, direction: 1, speed: 48 }),
+    ];
+
+    this.pipes = [
+      new EnergyPipe([[960, 448], [960, 560], [1165, 560], [1165, 580]], { width: 10, phaseOffset: 0.6 }),
+      new EnergyPipe([[184, 240], [340, 240], [340, 178]], { width: 10, phaseOffset: 1.5 }),
+    ];
+
+    this.sackClusters = [
+      new GrainSackCluster({ x: 300, y: 480, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 500, y: 394, count: 3, hasCrate: true }),
+      new GrainSackCluster({ x: 870, y: 472, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 780, y: 608, count: 3, hasCrate: true }),
+    ];
+
+    this.colliders = this._buildLevel2Colliders();
+
+    // Primary elevated Cooling Ember + secondary floor Ember
+    this.embers = [
+      new CoolingEmber({ x: 215, y: 480, label: "West Terrace Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 565, y: 572, label: "Conveyor Ember", aimY: -0.72 }),
+    ];
+
+    // 3 rotatable angled bumper walls forming a longer reflection path
+    this.bumperWalls = [
+      new BumperWall({ cx: 430, cy: 256, width: 114, height: 18, angleDeg: -46, label: "West Redirect Bumper" }),
+      new BumperWall({ cx: 840, cy: 208, width: 114, height: 18, angleDeg: 4, label: "East Precision Bumper" }),
+      new BumperWall({ cx: 635, cy: 148, width: 108, height: 18, angleDeg: 14, label: "Overhead Deflector" }),
+    ];
+
+    // Primary Chute Thermopile requiring 2 aligned indirect pulses (50% each -> 100%)
+    this.thermopiles = [
+      new Thermopile({
+        cx: 960,
+        cy: 422,
+        label: "East Chute Thermopile",
+        alignmentDeg: -120,
+        singleHitCharge: false,
+      }),
+    ];
+
+    const level2Cfg = LEVELS[1];
+    this.auxiliaryDoors = level2Cfg.doors.map((d) => new AuxiliaryDoor(d));
+    this.selectedBumperIndex = 0;
+    this.resetEnergyMechanics();
+  }
+
+  /** Builds colliders for Level 2 ("THE REBOUND CHALLENGE"). */
+  _buildLevel2Colliders() {
+    const solids = [
+      CollisionUtils.createRect(0, 608, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "ground",
+        label: "Storage Room Floor",
+      }),
+      CollisionUtils.createRect(0, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "West Storage Wall",
+      }),
+      CollisionUtils.createRect(CONFIG.LOGICAL_WIDTH - 26, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "East Storage Wall",
+      }),
+      CollisionUtils.createRect(0, 0, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "wall",
+        label: "Ceiling Truss",
+      }),
+      CollisionUtils.createRect(54, 112, 130, 318, {
+        kind: "wall",
+        label: "Silo-01 Wall",
+      }),
+      CollisionUtils.createRect(1096, 112, 130, 318, {
+        kind: "wall",
+        label: "Silo-02 Wall",
+      }),
+    ];
+
+    const terraces = this.platforms.map((p, idx) =>
+      CollisionUtils.createRect(p.x, p.y, p.width, p.deckHeight, {
+        kind: "terrace",
+        label: ["West Terrace", "Center Bridge", "East Terrace"][idx] || `Terrace ${idx + 1}`,
+      })
+    );
+
+    const elevated = [
+      CollisionUtils.createRect(420, 572, 320, 18, {
+        kind: "elevated",
+        label: "Central Conveyor",
+      }),
+    ];
+
+    const oneWayPlatforms = [...terraces, ...elevated];
+    const chutes = [
+      CollisionUtils.createSlope(184, 214, 510, 364, {
+        kind: "chute",
+        label: "Upper Transfer Chute",
+      }),
+      CollisionUtils.createSlope(1010, 535, 1120, 465, {
+        kind: "chute",
+        label: "East Discharge Chute",
+      }),
+    ];
+
+    const platformEdges = oneWayPlatforms.flatMap((p) => [
+      { x: p.left, y: p.top, side: "left", label: p.label },
+      { x: p.right, y: p.top, side: "right", label: p.label },
+    ]);
+
+    return { solids, oneWayPlatforms, chutes, platformEdges };
+  }
+
   /** Configures per-level geometry, energy objects, and AuxiliaryDoors. */
   configureLevel(levelNumber) {
     if (levelNumber === 1) {
       this._setupTutorialRoom();
-    } else if (levelNumber >= 2) {
+    } else if (levelNumber === 2) {
+      this._setupLevel2Room();
+    } else if (levelNumber >= 3) {
       this._setupMainElevatorHall(levelNumber);
     } else {
-      this._setupMainElevatorHall(2);
+      this._setupMainElevatorHall(3);
     }
   }
 
-  /** Updates the 3 tutorial progression phases during Level 1. */
+  /** Updates gameplay phase guidance for Level 1 (Phases 1-3) and Level 2 (Phases 4-6). */
   _updateTutorialPhase(player) {
-    if (!this.isTutorialRoom || !player) return;
+    if (!player) return;
 
     const ember = this.embers[0];
     const tp = this.thermopiles[0];
     const door = this.auxiliaryDoors[0];
 
-    if (door && door.unlocked) {
-      this.tutorialPhase = 4;
+    if (this.isTutorialRoom) {
+      if (door && door.unlocked) {
+        this.tutorialPhase = 4;
+        return;
+      }
+      if (this.tutorialPhase === 1 && (player.y <= 505 || (ember && ember.isPlayerNear))) {
+        this.tutorialPhase = 2;
+      }
+      if (this.tutorialPhase === 2 && ((ember && ember.activationCount >= 1) || (tp && tp.chargeValue > 0))) {
+        this.tutorialPhase = 3;
+      }
       return;
     }
 
-    if (this.tutorialPhase === 1) {
-      if (player.y <= 505 || (ember && ember.isPlayerNear)) {
-        this.tutorialPhase = 2;
+    if (this.activeLevelNumber === 2) {
+      if (door && door.unlocked) {
+        this.level2Phase = 6;
+        return;
       }
-    }
-
-    if (this.tutorialPhase === 2) {
-      if ((ember && ember.activationCount >= 1) || (tp && tp.chargeValue > 0)) {
-        this.tutorialPhase = 3;
+      const anyBumperHit = this.bumperWalls.some((b) => b.hitFlash > 0 || b.reboundWaves.length > 0);
+      const anyPulseRebounded = this.energyPulses.some((p) => p.angledReboundCount >= 1);
+      if (this.level2Phase === 4 && (anyBumperHit || anyPulseRebounded || (tp && tp.chargeValue > 0))) {
+        this.level2Phase = 5;
       }
     }
   }
 
-  /** Returns concise short instructions matching the active Level 1 tutorial phase. */
+  /** Returns concise short instructions matching the active Level 1 or Level 2 phase. */
   getTutorialBanner() {
-    if (!this.isTutorialRoom) return null;
+    if (this.isTutorialRoom) {
+      if (this.tutorialPhase === 1) {
+        return {
+          tag: "PHASE 1/3 • GRANARY EXPLORATION",
+          text: "Move with [A]/[D] or Arrows, and press [W] or [Space] to jump onto the platform.",
+        };
+      }
+      if (this.tutorialPhase === 2) {
+        return {
+          tag: "PHASE 2/3 • COOLING EMBER DISCOVERY",
+          text: "Stand beside the glowing orange Cooling Ember and press [E] to release an energy pulse.",
+        };
+      }
+      if (this.tutorialPhase === 3) {
+        return {
+          tag: "PHASE 3/3 • BASIC THERMOPILE ALIGNMENT",
+          text: "Rotate the Angled Bumper ([Q]/[E] or Mouse Drag) to bounce the pulse into the Thermopile, then press [E]!",
+        };
+      }
+      return {
+        tag: "AUXILIARY DOOR UNLOCKED",
+        text: "Thermopile charged! Walk into the open EXIT-01 Auxiliary Door on the right to complete THE FIRST SPARK.",
+      };
+    }
 
-    if (this.tutorialPhase === 1) {
+    if (this.activeLevelNumber === 2) {
+      if (this.level2Phase === 4) {
+        return {
+          tag: "PHASE 4 • FIRST ENERGY REBOUND",
+          text: "Jump to the West Ember ([E]) and bounce energy across the overhead angled bumper walls!",
+        };
+      }
+      if (this.level2Phase === 5) {
+        return {
+          tag: "PHASE 5 • PRECISION ALIGNMENT",
+          text: "Cycle bumpers ([Tab]) & fine-tune angles ([Q]/[E] or Drag) to charge East Chute Thermopile to 100%!",
+        };
+      }
       return {
-        tag: "PHASE 1/3 • EXPLORATION",
-        text: "Move with [A]/[D] or Arrows, and press [W] or [Space] to jump onto the platform.",
+        tag: "PHASE 6 • AUXILIARY DOOR ACTIVATION",
+        text: "Thermopile 100% charged! Enter the unlocked EXIT-02 door on the right to complete THE REBOUND CHALLENGE.",
       };
     }
-    if (this.tutorialPhase === 2) {
-      return {
-        tag: "PHASE 2/3 • COOLING EMBER",
-        text: "Stand beside the glowing orange Cooling Ember and press [E] to release an energy pulse.",
-      };
-    }
-    if (this.tutorialPhase === 3) {
-      return {
-        tag: "PHASE 3/3 • BUMPER ALIGNMENT",
-        text: "Rotate the Angled Bumper ([Q]/[E] or Mouse Drag) to bounce the pulse into the Thermopile, then press [E]!",
-      };
-    }
-    return {
-      tag: "AUXILIARY DOOR UNLOCKED",
-      text: "Thermopile charged! Walk into the open EXIT-01 Auxiliary Door on the right to complete THE FIRST SPARK.",
-    };
+
+    return null;
   }
 
   /** Resets interactive energy objects and door states for a fresh level run. */
@@ -4001,13 +4220,14 @@ class EnvironmentScene {
     if (this.auxiliaryDoors) {
       this.auxiliaryDoors.forEach((d) => d.reset());
     }
-    this.selectedBumperIndex = this.isTutorialRoom ? 0 : 1;
+    this.selectedBumperIndex = this.isTutorialRoom || this.activeLevelNumber === 2 ? 0 : 1;
     this.draggingBumperIndex = -1;
     this.selectedThermopileIndex = -1;
     this.draggingThermopileIndex = -1;
     this.energyPulses = [];
     this.fadingTrails = [];
     this.energySparks = [];
+    this.worldHints = [];
     this.activePathPreview = null;
   }
 
@@ -4375,6 +4595,20 @@ class EnvironmentScene {
               valid: pulse.isValidHeatGradient,
             });
           }
+          // Show visual hint if a fired pulse dissipated/missed without charging any thermopile
+          const hitAnyTp = this.thermopiles.some((tp) => tp.hitFlash > 0.9 || tp.rejectFlash > 0.9);
+          if (!hitAnyTp) {
+            this.worldHints.push({
+              x: Math.max(120, Math.min(CONFIG.LOGICAL_WIDTH - 120, pulse.x)),
+              y: Math.max(135, Math.min(560, pulse.y)),
+              text:
+                pulse.angledReboundCount >= 1
+                  ? "REFLECTION MISSED — ADJUST BUMPER ANGLE [Q]/[E]"
+                  : "NO BUMPER REBOUND — AIM TOWARD ANGLED BUMPER",
+              life: 1.7,
+              maxLife: 1.7,
+            });
+          }
           this.energyPulses.splice(i, 1);
         }
       }
@@ -4395,6 +4629,13 @@ class EnvironmentScene {
       s.life -= dt;
       if (s.life <= 0) {
         this.energySparks.splice(i, 1);
+      }
+    }
+
+    for (let i = this.worldHints.length - 1; i >= 0; i -= 1) {
+      this.worldHints[i].life -= dt;
+      if (this.worldHints[i].life <= 0) {
+        this.worldHints.splice(i, 1);
       }
     }
 
@@ -4430,6 +4671,7 @@ class EnvironmentScene {
     this._drawFadingTrails(ctx);
     this.energyPulses.forEach((pulse) => pulse.draw(ctx));
     this._drawEnergySparks(ctx);
+    this._drawWorldHints(ctx);
 
     // Atmospheric golden dust & sparks (respects Settings toggle)
     if (state.settings.ambientParticles) {
@@ -4475,9 +4717,9 @@ class EnvironmentScene {
       ctx.fill();
     });
 
-    // Clear path status tag at endpoint
+    // Clear path status tag at endpoint (including incorrect reflection guidance)
+    const end = pts[pts.length - 1];
     if (isValid || isDirectInvalid) {
-      const end = pts[pts.length - 1];
       const msg = isValid
         ? `VALID PATH (${preview.angledBounces}x REBOUND)`
         : "INVALID DIRECT PATH — NEEDS BUMPER REBOUND";
@@ -4488,8 +4730,47 @@ class EnvironmentScene {
       ctx.font = "700 10px Consolas, monospace";
       ctx.textAlign = "center";
       ctx.fillText(msg, end.x, ty + 13);
+    } else if (preview.angledBounces >= 1) {
+      // Visual hint when angled reflection misses the Thermopile
+      ctx.strokeStyle = "rgba(255, 130, 82, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(end.x - 6, end.y - 6);
+      ctx.lineTo(end.x + 6, end.y + 6);
+      ctx.moveTo(end.x + 6, end.y - 6);
+      ctx.lineTo(end.x - 6, end.y + 6);
+      ctx.stroke();
+
+      const hint = "INCORRECT REFLECTION — ADJUST BUMPER ANGLE [Q]/[E]";
+      const hw = hint.length * 6.2 + 16;
+      const hx = Math.max(hw * 0.5 + 32, Math.min(CONFIG.LOGICAL_WIDTH - hw * 0.5 - 32, end.x));
+      const hy = Math.max(122, Math.min(550, end.y - 28));
+      DrawUtils.outlinedRect(ctx, hx - hw * 0.5, hy, hw, 19, CONFIG.COLORS.hudBg, "#ff9d3b", 1.2);
+      ctx.fillStyle = "#ffb870";
+      ctx.font = "700 10px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(hint, hx, hy + 13);
     }
 
+    ctx.restore();
+  }
+
+  _drawWorldHints(ctx) {
+    if (this.worldHints.length === 0) return;
+    ctx.save();
+    for (const h of this.worldHints) {
+      const a = Math.max(0, h.life / h.maxLife);
+      const lift = (1 - a) * 16;
+      const w = h.text.length * 6.2 + 18;
+      const hx = Math.max(w * 0.5 + 32, Math.min(CONFIG.LOGICAL_WIDTH - w * 0.5 - 32, h.x));
+      const hy = h.y - 26 - lift;
+      ctx.globalAlpha = Math.min(1, a * 1.3);
+      DrawUtils.outlinedRect(ctx, hx - w * 0.5, hy, w, 20, CONFIG.COLORS.hudBg, "#ff8c69", 1.2);
+      ctx.fillStyle = "#ffb088";
+      ctx.font = "700 10px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(h.text, hx, hy + 14);
+    }
     ctx.restore();
   }
 
@@ -4648,7 +4929,7 @@ class EnvironmentScene {
       DrawUtils.rivetedPlate(ctx, 134, 130, 16, 478, CONFIG.COLORS.metalDark, CONFIG.COLORS.metalMid, CONFIG.COLORS.metalOutline, 36);
       DrawUtils.rivetedPlate(ctx, 1130, 130, 16, 478, CONFIG.COLORS.metalDark, CONFIG.COLORS.metalMid, CONFIG.COLORS.metalOutline, 36);
       DrawUtils.rivetedPlate(ctx, 134, 122, 1012, 18, CONFIG.COLORS.metalDark, CONFIG.COLORS.metalLight, CONFIG.COLORS.metalOutline, 48);
-    } else {
+    } else if (this.activeLevelNumber >= 3) {
       // Central Granary Thermopile Core
       this._drawCentralThermopile(ctx, time);
     }
@@ -4663,7 +4944,7 @@ class EnvironmentScene {
     // Conveyors & storage equipment
     this.conveyors.forEach((conveyor) => conveyor.draw(ctx, time));
     this.sackClusters.forEach((cluster) => cluster.draw(ctx));
-    if (!this.isTutorialRoom) {
+    if (!this.isTutorialRoom && this.activeLevelNumber !== 2) {
       this._drawWeighingStation(ctx, 696, 608);
     }
   }
@@ -4891,7 +5172,7 @@ class Renderer {
 
   /** Shows an in-world prompt when the explorer stands near the Thermopile Core. */
   _drawCoreInteractionPrompt(ctx, state) {
-    if (state.mode !== GAME_STATES.PLAYING || this.scene.isTutorialRoom) {
+    if (state.mode !== GAME_STATES.PLAYING || this.scene.isTutorialRoom || this.scene.activeLevelNumber === 2) {
       return;
     }
 
@@ -5528,7 +5809,7 @@ class Game {
     if (this.input.wasPressed("KeyE")) {
       this.scene.tryActivateNearbyEmber(this.state.player, this.audio);
     }
-    if (this.input.wasPressed("KeyF") && !this.scene.isTutorialRoom) {
+    if (this.input.wasPressed("KeyF") && !this.scene.isTutorialRoom && this.scene.activeLevelNumber !== 2) {
       const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.centerY - 460);
       if (distToCore <= 140) {
         this.completeCurrentLevel();
