@@ -30,7 +30,8 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
   - `Play Game` launches **Level 1** (`Outer Silo Intake`).
   - **Level Selection** displays 7 distinct sector cards with clear `LOCKED`, `UNLOCKED`, and `CLEARED` states.
   - Only Level 1 starts unlocked; completing each level unlocks the next sequential level (persisted in `localStorage`).
-- **Player Character (`Player`)**: 2D industrial explorer wearing a safety helmet with headlamp, denim coveralls over a work shirt, steel-toed boots, and a utility backpack; features smooth horizontal acceleration/deceleration, gravity, responsive jumping (coyote time & jump buffering), terraced platform collision, screen boundary clamping, and idle/walk/jump/land animations.
+- **Player Character (`Player`)**: 2D industrial explorer wearing a safety helmet with headlamp, denim coveralls over a work shirt, steel-toed boots, and a utility backpack; features smooth horizontal acceleration/deceleration, gravity, responsive jumping (coyote time & jump buffering), and idle/walk/jump/land animations.
+- **Platform & Collision System (`CollisionUtils` & `EnvironmentScene.getColliders()`)**: Separated-axis AABB, one-way platform, sloped grain chute, and platform edge detection across solid ground (`Main Granary Floor`), industrial walls (outer hall walls, ceiling truss, `Silo-01`, `Silo-02`), terraced storage floors, elevated conveyor/pedestal platforms, and sloped grain chutes.
 - **Settings & Audio**: Adjustable master volume, UI/movement sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
 
 ## Controls

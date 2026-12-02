@@ -1,18 +1,19 @@
 /**
- * Granary Thermopile - Industrial Grain Elevator, Menu & Player Character
+ * Granary Thermopile - Industrial Grain Elevator, Menu, Player & Collisions
  * ============================================================================
  * Core architecture:
  *   1. CONFIG, PALETTE, LEVELS & GAME_STATES : Constants, palette, 7 levels.
  *   2. AudioFeedback                         : Synthesized UI & movement audio.
  *   3. InputManager                          : Keyboard input tracking.
- *   4. Player                                : Industrial explorer & physics.
- *   5. GameState                             : State, progress & settings.
- *   6. DrawUtils                             : Cartoon/pixel Canvas helpers.
- *   7. Environment Objects                   : Silos, platforms, chutes, belts.
- *   8. EnvironmentScene                      : Multi-layer grain elevator scene.
- *   9. Renderer                              : HiDPI canvas scaling & HUD.
- *  10. MenuController                        : Main menu & sub-screen router.
- *  11. Game                                  : requestAnimationFrame() loop.
+ *   4. CollisionUtils                        : Reusable AABB, one-way, slope & edge physics.
+ *   5. Player                                : Industrial explorer & physics.
+ *   6. GameState                             : State, progress & settings.
+ *   7. DrawUtils                             : Cartoon/pixel Canvas helpers.
+ *   8. Environment Objects                   : Silos, platforms, chutes, belts.
+ *   9. EnvironmentScene                      : Multi-layer grain elevator & colliders.
+ *  10. Renderer                              : HiDPI canvas scaling & HUD.
+ *  11. MenuController                        : Main menu & sub-screen router.
+ *  12. Game                                  : requestAnimationFrame() loop.
  */
 
 "use strict";
@@ -272,7 +273,318 @@ class InputManager {
 }
 
 /* --------------------------------------------------------------------------
-   4. Reusable Player Character (Industrial Explorer)
+   4. Reusable Platform & Collision Detection System
+   -------------------------------------------------------------------------- */
+
+const CollisionUtils = {
+  /**
+   * Creates a normalized collider rectangle with explicit edge metadata.
+   */
+  createRect(x, y, width, height, meta = {}) {
+    return {
+      x,
+      y,
+      width,
+      height,
+      left: x,
+      right: x + width,
+      top: y,
+      bottom: y + height,
+      ...meta,
+    };
+  },
+
+  /**
+   * Creates a sloped grain-chute collider ordered left-to-right.
+   */
+  createSlope(x1, y1, x2, y2, meta = {}) {
+    const leftToRight = x1 <= x2;
+    return {
+      x1: leftToRight ? x1 : x2,
+      y1: leftToRight ? y1 : y2,
+      x2: leftToRight ? x2 : x1,
+      y2: leftToRight ? y2 : y1,
+      left: Math.min(x1, x2),
+      right: Math.max(x1, x2),
+      ...meta,
+    };
+  },
+
+  /**
+   * Computes a foot-anchored AABB for the player character.
+   */
+  getPlayerRect(x, y, halfWidth, height) {
+    return {
+      x: x - halfWidth,
+      y: y - height,
+      width: halfWidth * 2,
+      height,
+      left: x - halfWidth,
+      right: x + halfWidth,
+      top: y - height,
+      bottom: y,
+    };
+  },
+
+  /**
+   * Computes the horizontal span of the player's boots for ledge/platform support.
+   */
+  getFootSpan(player) {
+    const footHalf = player.footHalfWidth ?? player.halfWidth * 0.78;
+    return {
+      left: player.x - footHalf,
+      right: player.x + footHalf,
+      width: footHalf * 2,
+    };
+  },
+
+  /**
+   * Standard Axis-Aligned Bounding Box intersection check.
+   */
+  aabbIntersects(a, b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  },
+
+  /**
+   * Resolves horizontal player collisions against solid walls and structures.
+   */
+  resolveHorizontalSolids(player, solids) {
+    let hitLeft = false;
+    let hitRight = false;
+
+    for (const box of solids) {
+      if (box.kind === "ground") {
+        continue;
+      }
+
+      const rect = this.getPlayerRect(player.x, player.y, player.halfWidth, player.height);
+      if (!this.aabbIntersects(rect, box)) {
+        continue;
+      }
+
+      const overlapLeft = rect.right - box.left;
+      const overlapRight = box.right - rect.left;
+
+      if (overlapLeft < overlapRight) {
+        player.x = box.left - player.halfWidth;
+        if (player.vx > 0) player.vx = 0;
+        hitRight = true;
+      } else {
+        player.x = box.right + player.halfWidth;
+        if (player.vx < 0) player.vx = 0;
+        hitLeft = true;
+      }
+    }
+
+    return { hitLeft, hitRight, hitWall: hitLeft || hitRight };
+  },
+
+  /**
+   * Resolves vertical player collisions against solid ground, ceilings, and walls.
+   */
+  resolveVerticalSolids(player, prevY, solids) {
+    let landedSurface = null;
+    let hitCeiling = false;
+    const prevTop = prevY - player.height;
+
+    for (const box of solids) {
+      const rect = this.getPlayerRect(player.x, player.y, player.halfWidth, player.height);
+      if (!this.aabbIntersects(rect, box)) {
+        continue;
+      }
+
+      if (player.vy >= 0 && prevY <= box.top + 8) {
+        if (!landedSurface || box.top < landedSurface.y) {
+          landedSurface = {
+            kind: box.kind || "solid",
+            label: box.label || "Solid Surface",
+            y: box.top,
+            left: box.left,
+            right: box.right,
+            isSlope: false,
+          };
+        }
+      } else if (player.vy < 0 && prevTop >= box.bottom - 8) {
+        player.y = box.bottom + player.height;
+        player.vy = 0;
+        hitCeiling = true;
+      } else {
+        // Fallback minimum penetration push to prevent tunneling
+        const pushUp = rect.bottom - box.top;
+        const pushDown = box.bottom - rect.top;
+        if (pushUp <= pushDown) {
+          if (!landedSurface || box.top < landedSurface.y) {
+            landedSurface = {
+              kind: box.kind || "solid",
+              label: box.label || "Solid Surface",
+              y: box.top,
+              left: box.left,
+              right: box.right,
+              isSlope: false,
+            };
+          }
+        } else {
+          player.y = box.bottom + player.height;
+          if (player.vy < 0) player.vy = 0;
+          hitCeiling = true;
+        }
+      }
+    }
+
+    return { landedSurface, hitCeiling };
+  },
+
+  /**
+   * Resolves top-down landing onto one-way elevated grain platforms & terraced floors.
+   */
+  resolveOneWaySurfaces(player, prevY, surfaces) {
+    if (player.vy < 0) {
+      return null;
+    }
+
+    const foot = this.getFootSpan(player);
+    let best = null;
+
+    for (const s of surfaces) {
+      const overlapsX = foot.right > s.left && foot.left < s.right;
+      if (!overlapsX) continue;
+
+      if (prevY <= s.top + 6 && player.y >= s.top) {
+        if (!best || s.top < best.y) {
+          best = {
+            kind: s.kind || "platform",
+            label: s.label || "Elevated Platform",
+            y: s.top,
+            left: s.left,
+            right: s.right,
+            isSlope: false,
+          };
+        }
+      }
+    }
+
+    return best;
+  },
+
+  /**
+   * Computes surface Y at horizontal position x along a sloped grain chute.
+   */
+  getSlopeYAtX(chute, x) {
+    const span = chute.x2 - chute.x1;
+    if (span <= 0) return chute.y1;
+    const t = Math.max(0, Math.min(1, (x - chute.x1) / span));
+    return chute.y1 + (chute.y2 - chute.y1) * t;
+  },
+
+  /**
+   * Resolves landing and smooth traversal along sloped grain chute structures.
+   */
+  resolveSlopeChutes(player, prevY, chutes, wasOnSlope) {
+    if (player.vy < 0 || !chutes || chutes.length === 0) {
+      return null;
+    }
+
+    const foot = this.getFootSpan(player);
+    let best = null;
+
+    for (const chute of chutes) {
+      const overlapsX = foot.right > chute.left && foot.left < chute.right;
+      if (!overlapsX) continue;
+
+      const clampedX = Math.max(chute.x1, Math.min(chute.x2, player.x));
+      const slopeY = this.getSlopeYAtX(chute, clampedX);
+      const stepTolerance = wasOnSlope ? 14 : 8;
+
+      if (prevY <= slopeY + stepTolerance && player.y >= slopeY - (wasOnSlope ? 10 : 0)) {
+        if (!best || slopeY < best.y) {
+          best = {
+            kind: chute.kind || "chute",
+            label: chute.label || "Grain Chute",
+            y: slopeY,
+            left: chute.left,
+            right: chute.right,
+            isSlope: true,
+          };
+        }
+      }
+    }
+
+    return best;
+  },
+
+  /**
+   * Detects whether the grounded player is near the left or right edge of a platform.
+   */
+  detectPlatformEdge(player, surface, edgeThreshold = 8) {
+    if (!surface) {
+      return { onSurface: false, nearLeftEdge: false, nearRightEdge: false, surfaceKind: "air" };
+    }
+
+    const foot = this.getFootSpan(player);
+    return {
+      onSurface: true,
+      nearLeftEdge: foot.left - surface.left <= edgeThreshold,
+      nearRightEdge: surface.right - foot.right <= edgeThreshold,
+      surfaceKind: surface.kind,
+      label: surface.label,
+    };
+  },
+
+  /**
+   * Finds the highest surface directly beneath the player for drop-shadow projection.
+   */
+  findSurfaceBelow(player, colliders, floorY) {
+    const foot = this.getFootSpan(player);
+    let closestY = floorY;
+
+    const flatSurfaces = [...colliders.solids, ...colliders.oneWayPlatforms];
+    for (const s of flatSurfaces) {
+      if (s.kind === "wall") continue;
+      if (foot.right > s.left && foot.left < s.right && s.top >= player.y - 2 && s.top < closestY) {
+        closestY = s.top;
+      }
+    }
+
+    for (const c of colliders.chutes) {
+      if (foot.right > c.left && foot.left < c.right) {
+        const clampedX = Math.max(c.x1, Math.min(c.x2, player.x));
+        const sy = this.getSlopeYAtX(c, clampedX);
+        if (sy >= player.y - 4 && sy < closestY) {
+          closestY = sy;
+        }
+      }
+    }
+
+    return closestY;
+  },
+
+  /**
+   * Final safety guard clamping the player inside the playable hall boundaries.
+   */
+  clampPlayableBounds(player, bounds) {
+    if (player.x - player.halfWidth < bounds.minX) {
+      player.x = bounds.minX + player.halfWidth;
+      if (player.vx < 0) player.vx = 0;
+    } else if (player.x + player.halfWidth > bounds.maxX) {
+      player.x = bounds.maxX - player.halfWidth;
+      if (player.vx > 0) player.vx = 0;
+    }
+
+    if (player.y - player.height < bounds.minY) {
+      player.y = bounds.minY + player.height;
+      if (player.vy < 0) player.vy = 0;
+    }
+
+    if (player.y > bounds.floorY) {
+      player.y = bounds.floorY;
+      if (player.vy > 0) player.vy = 0;
+      player.onGround = true;
+    }
+  },
+};
+
+/* --------------------------------------------------------------------------
+   5. Reusable Player Character (Industrial Explorer)
    -------------------------------------------------------------------------- */
 
 /**
@@ -289,6 +601,7 @@ class Player {
     this.width = 28;
     this.height = 56;
     this.halfWidth = this.width * 0.5;
+    this.footHalfWidth = this.halfWidth * 0.78;
 
     // Physics parameters
     this.maxSpeed = 285;
@@ -304,7 +617,7 @@ class Player {
     this.reset(x, y);
   }
 
-  /** Resets position, velocity, and animation timers. */
+  /** Resets position, velocity, collision state, and animation timers. */
   reset(x = CONFIG.LOGICAL_WIDTH * 0.5, y = 608) {
     this.x = x;
     this.y = y;
@@ -312,6 +625,9 @@ class Player {
     this.vy = 0;
     this.facing = 1;
     this.onGround = true;
+    this.onSlope = false;
+    this.currentSurface = null;
+    this.edgeState = { onSurface: true, nearLeftEdge: false, nearRightEdge: false, surfaceKind: "ground" };
 
     // Responsive jump helpers (coyote time & jump input buffer)
     this.coyoteTimer = 0;
@@ -337,14 +653,14 @@ class Player {
   }
 
   /**
-   * Updates movement, gravity, platform collisions, screen bounds, and animations.
+   * Updates movement, gravity, separated-axis collisions, edge detection, and animations.
    * @param {number} dt
    * @param {InputManager} input
-   * @param {Array<{x:number,y:number,width:number}>} platforms
+   * @param {{solids:Array, oneWayPlatforms:Array, chutes:Array}} colliders
    * @param {{minX:number,maxX:number,minY:number,floorY:number}} bounds
    * @param {AudioFeedback} [audio]
    */
-  update(dt, input, platforms, bounds, audio = null) {
+  update(dt, input, colliders, bounds, audio = null) {
     this.animTime += dt;
     this._updateDust(dt);
 
@@ -394,14 +710,15 @@ class Player {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
     }
 
-    // Optional drop-through on terraced platforms when pressing S / ArrowDown
+    // Drop-through on elevated terraces, platforms, and chutes via S / ArrowDown
     if (this.dropThroughTimer > 0) {
       this.dropThroughTimer = Math.max(0, this.dropThroughTimer - dt);
     }
     const dropPressed = input.wasPressed("KeyS") || input.wasPressed("ArrowDown");
     if (dropPressed && this.onGround && this.y < bounds.floorY - 2) {
-      this.dropThroughTimer = 0.18;
+      this.dropThroughTimer = 0.2;
       this.onGround = false;
+      this.onSlope = false;
       this.coyoteTimer = 0;
       this.y += 4;
     }
@@ -410,6 +727,7 @@ class Player {
     if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
       this.vy = this.jumpVelocity;
       this.onGround = false;
+      this.onSlope = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
       this.landTimer = 0;
@@ -428,51 +746,38 @@ class Player {
     const gravScale = this.vy > 0 ? this.fallGravityScale : 1;
     this.vy = Math.min(this.maxFallSpeed, this.vy + this.gravity * gravScale * dt);
 
-    // Integrate horizontal & vertical position
+    // 1) Horizontal axis step + solid wall collision resolution
     const prevY = this.y;
     const wasOnGround = this.onGround;
+    const wasOnSlope = this.onSlope;
+
     this.x += this.vx * dt;
+    CollisionUtils.resolveHorizontalSolids(this, colliders.solids);
+
+    // 2) Vertical axis step + solid, one-way platform, and sloped chute collisions
     this.y += this.vy * dt;
+    const verticalSolid = CollisionUtils.resolveVerticalSolids(this, prevY, colliders.solids);
+    let landedSurface = verticalSolid.landedSurface;
 
-    // Screen horizontal boundary restrictions
-    if (this.x - this.halfWidth < bounds.minX) {
-      this.x = bounds.minX + this.halfWidth;
-      if (this.vx < 0) this.vx = 0;
-    } else if (this.x + this.halfWidth > bounds.maxX) {
-      this.x = bounds.maxX - this.halfWidth;
-      if (this.vx > 0) this.vx = 0;
-    }
-
-    // Ceiling restriction
-    if (this.y - this.height < bounds.minY) {
-      this.y = bounds.minY + this.height;
-      if (this.vy < 0) this.vy = 0;
-    }
-
-    // Resolve one-way terraced platforms and main floor collisions
-    let landedY = null;
     if (this.vy >= 0 && this.dropThroughTimer <= 0) {
-      for (const p of platforms) {
-        const overlapsX =
-          this.x + this.halfWidth * 0.72 > p.x &&
-          this.x - this.halfWidth * 0.72 < p.x + p.width;
-        if (overlapsX && prevY <= p.y + 4 && this.y >= p.y) {
-          if (landedY === null || p.y < landedY) {
-            landedY = p.y;
-          }
-        }
+      const oneWayHit = CollisionUtils.resolveOneWaySurfaces(this, prevY, colliders.oneWayPlatforms);
+      if (oneWayHit && (!landedSurface || oneWayHit.y < landedSurface.y)) {
+        landedSurface = oneWayHit;
+      }
+
+      const chuteHit = CollisionUtils.resolveSlopeChutes(this, prevY, colliders.chutes, wasOnSlope);
+      if (chuteHit && (!landedSurface || chuteHit.y <= landedSurface.y + 4)) {
+        landedSurface = chuteHit;
       }
     }
 
-    if (this.y >= bounds.floorY) {
-      landedY = landedY === null ? bounds.floorY : Math.min(landedY, bounds.floorY);
-    }
-
-    if (landedY !== null) {
+    if (landedSurface !== null) {
       const impactSpeed = this.vy;
-      this.y = landedY;
+      this.y = landedSurface.y;
       this.vy = 0;
       this.onGround = true;
+      this.onSlope = Boolean(landedSurface.isSlope);
+      this.currentSurface = landedSurface;
 
       if (!wasOnGround && impactSpeed > 140) {
         this.landTimer = 0.15;
@@ -483,12 +788,18 @@ class Player {
       }
     } else {
       this.onGround = false;
+      this.onSlope = false;
+      this.currentSurface = null;
     }
 
-    // Update ground shadow Y projection
-    this.shadowY = this._findSurfaceBelow(platforms, bounds.floorY);
+    // 3) Final outer playable area boundary guard
+    CollisionUtils.clampPlayableBounds(this, bounds);
 
-    // Update animation state & squash-and-stretch recovery
+    // 4) Platform edge detection & shadow projection
+    this.edgeState = CollisionUtils.detectPlatformEdge(this, this.currentSurface);
+    this.shadowY = CollisionUtils.findSurfaceBelow(this, colliders, bounds.floorY);
+
+    // 5) Animation state & squash-and-stretch recovery
     this._updateAnimationState(dt);
   }
 
@@ -518,19 +829,6 @@ class Player {
       this.animState = "idle";
       this.walkPhase = 0;
     }
-  }
-
-  _findSurfaceBelow(platforms, floorY) {
-    let closestY = floorY;
-    for (const p of platforms) {
-      const overlapsX =
-        this.x + this.halfWidth * 0.72 > p.x &&
-        this.x - this.halfWidth * 0.72 < p.x + p.width;
-      if (overlapsX && p.y >= this.y - 2 && p.y < closestY) {
-        closestY = p.y;
-      }
-    }
-    return closestY;
   }
 
   _spawnDust(x, y, count) {
@@ -1713,6 +2011,105 @@ class EnvironmentScene {
       new GrainSackCluster({ x: 422, y: 608, count: 3, hasCrate: true }),
       new GrainSackCluster({ x: 938, y: 608, count: 3, hasCrate: false }),
     ];
+
+    // Structured physical collision geometry matching the rendered environment
+    this.colliders = this._buildColliders();
+  }
+
+  /**
+   * Builds reusable collision definitions for ground, industrial walls,
+   * terraced storage floors, elevated platforms, grain chutes, and edges.
+   */
+  _buildColliders() {
+    const solids = [
+      // Solid ground floor
+      CollisionUtils.createRect(0, 608, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "ground",
+        label: "Main Granary Floor",
+      }),
+      // Outer industrial framing walls & ceiling truss
+      CollisionUtils.createRect(0, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "West Elevator Wall",
+      }),
+      CollisionUtils.createRect(CONFIG.LOGICAL_WIDTH - 26, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "East Elevator Wall",
+      }),
+      CollisionUtils.createRect(0, 0, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "wall",
+        label: "Ceiling Truss",
+      }),
+      // Upper steel silo walls (walkway underneath remains open)
+      CollisionUtils.createRect(68, 112, 152, 382, {
+        kind: "wall",
+        label: "Silo-01 Wall",
+      }),
+      CollisionUtils.createRect(1054, 112, 146, 334, {
+        kind: "wall",
+        label: "Silo-02 Wall",
+      }),
+    ];
+
+    // Terraced storage floors (derived directly from rendered TerracedPlatform objects)
+    const terraceLabels = [
+      "Upper-Left Terrace",
+      "Lower-Left Terrace",
+      "Upper-Right Terrace",
+      "Lower-Right Terrace",
+    ];
+    const terraces = this.platforms.map((p, idx) =>
+      CollisionUtils.createRect(p.x, p.y, p.width, p.deckHeight, {
+        kind: "terrace",
+        label: terraceLabels[idx] || `Terrace ${idx + 1}`,
+      })
+    );
+
+    // Elevated grain platforms (conveyor decks, central thermopile pedestal, weighing station)
+    const elevated = [
+      CollisionUtils.createRect(84, 570, 320, 18, {
+        kind: "elevated",
+        label: "Lower Conveyor Deck",
+      }),
+      CollisionUtils.createRect(572, 466, 136, 46, {
+        kind: "elevated",
+        label: "Thermopile Pedestal",
+      }),
+      CollisionUtils.createRect(816, 428, 192, 16, {
+        kind: "elevated",
+        label: "Upper Conveyor Deck",
+      }),
+      CollisionUtils.createRect(696, 570, 42, 38, {
+        kind: "elevated",
+        label: "Weighing Hopper",
+      }),
+    ];
+
+    const oneWayPlatforms = [...terraces, ...elevated];
+
+    // Walkable sloped grain chute structures
+    const chutes = [
+      CollisionUtils.createSlope(220, 256, 312, 304, {
+        kind: "chute",
+        label: "Silo-01 Feed Chute",
+      }),
+      CollisionUtils.createSlope(1018, 541, 1110, 501, {
+        kind: "chute",
+        label: "Silo-02 Discharge Chute",
+      }),
+    ];
+
+    // Explicit platform edge descriptors for edge detection & navigation checks
+    const platformEdges = oneWayPlatforms.flatMap((p) => [
+      { x: p.left, y: p.top, side: "left", label: p.label },
+      { x: p.right, y: p.top, side: "right", label: p.label },
+    ]);
+
+    return { solids, oneWayPlatforms, chutes, platformEdges };
+  }
+
+  getColliders() {
+    return this.colliders;
   }
 
   update(dt) {
@@ -2143,9 +2540,14 @@ class Renderer {
     ctx.font = "12px Consolas, 'Courier New', monospace";
     ctx.fillStyle = CONFIG.COLORS.textMuted;
 
+    const surfaceLabel = state.player.currentSurface
+      ? `${state.player.currentSurface.label}${state.player.edgeState.nearLeftEdge ? " [L-EDGE]" : ""}${state.player.edgeState.nearRightEdge ? " [R-EDGE]" : ""}`
+      : "AIRBORNE";
+
     const lines = [
       `STATE: ${state.mode.toUpperCase()}`,
       `PLAYER: (${Math.round(state.player.x)}, ${Math.round(state.player.y)}) [${state.player.animState.toUpperCase()}]`,
+      `SURFACE: ${surfaceLabel}`,
       `FPS: ${state.fps}`,
       `CANVAS: ${this.displayWidth}x${this.displayHeight} (DPR ${this.dpr.toFixed(2)})`,
       `LOGICAL: ${CONFIG.LOGICAL_WIDTH}x${CONFIG.LOGICAL_HEIGHT}`,
@@ -2629,7 +3031,7 @@ class Game {
     this.state.player.update(
       dt,
       this.input,
-      this.scene.platforms,
+      this.scene.getColliders(),
       {
         minX: 26,
         maxX: CONFIG.LOGICAL_WIDTH - 26,
