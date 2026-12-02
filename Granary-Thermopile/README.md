@@ -32,7 +32,10 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
   - Only Level 1 starts unlocked; completing each level unlocks the next sequential level (persisted in `localStorage`).
 - **Player Character (`Player`)**: 2D industrial explorer wearing a safety helmet with headlamp, denim coveralls over a work shirt, steel-toed boots, and a utility backpack; features smooth horizontal acceleration/deceleration, gravity, responsive jumping (coyote time & jump buffering), and idle/walk/jump/land animations.
 - **Platform & Collision System (`CollisionUtils` & `EnvironmentScene.getColliders()`)**: Separated-axis AABB, one-way platform, sloped grain chute, and platform edge detection across solid ground (`Main Granary Floor`), industrial walls (outer hall walls, ceiling truss, `Silo-01`, `Silo-02`), terraced storage floors, elevated conveyor/pedestal platforms, and sloped grain chutes.
-- **Cooling Ember Energy Mechanic (`CoolingEmber`, `EnergyPulse`, `BumperWall`, `ThermopileArray`)**: Animated glowing orange Cooling Embers with status rings, interactive `[E]` activation, directional aim preview, glowing pulse projectiles with tapered energy trails and spark bursts, reflective bumper walls, and chargeable Thermopile Arrays.
+- **Cooling Ember & Silo-Chute Thermopile System (`CoolingEmber`, `EnergyPulse`, `BumperWall`, `Thermopile`)**:
+  - **Cooling Embers**: Glowing orange ember sources with status rings, interactive `[E]` activation, spark particles, and visible energy trails.
+  - **Silo-Chute Thermopiles**: Multiple reusable `Thermopile` arrays positioned along silo chutes and the central elevator shaft with `inactive`, `charging`, and `fully_charged` states, individual charging percentages (`0%`–`100%`), glowing charge animations, and keyboard (`Q`/`C`, `1`–`3`) + mouse (click/drag/wheel) alignment controls.
+  - **Angled Bumper Rebound Rule**: Direct ember pulses never activate a thermopile; pulses must rebound from at least one angled `BumperWall` to become valid heat-gradient energy pulses.
 - **Settings & Audio**: Adjustable master volume, UI/movement sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
 
 ## Controls
@@ -40,6 +43,7 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
 - `A` `D` or `Left` `Right` Arrows: Move Left / Right
 - `W` / `Up` Arrow / `Space`: Jump
 - `S` / `Down` Arrow: Drop Through Terraced Platform
-- `E` (near the central Thermopile Core): Stabilize Core & Complete Level
+- `E` (near Cooling Ember or Central Core): Activate Ember / Stabilize Core
+- `Q` / `C` (or `1`–`3` + Mouse Drag / Wheel): Align Thermopile Intake Angle
 - `P` or `Esc`: Pause / Return to Menu
 - `` ` `` (Backquote): Toggle Debug Telemetry Overlay

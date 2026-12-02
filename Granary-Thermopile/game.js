@@ -1,13 +1,13 @@
 /**
- * Granary Thermopile - Industrial Grain Elevator, Menu, Player & Cooling Embers
+ * Granary Thermopile - Industrial Grain Elevator, Cooling Embers & Thermopiles
  * ============================================================================
  * Core architecture:
  *   1. CONFIG, PALETTE, LEVELS & GAME_STATES : Constants, palette, 7 levels.
  *   2. AudioFeedback                         : Synthesized UI, jump & energy audio.
- *   3. InputManager                          : Keyboard input tracking.
+ *   3. InputManager                          : Keyboard & logical mouse tracking.
  *   4. CollisionUtils                        : Reusable AABB, one-way, slope & edge physics.
  *   5. Player                                : Industrial explorer & physics.
- *   6. CoolingEmber & Energy System          : CoolingEmber, EnergyPulse, BumperWall, ThermopileArray.
+ *   6. CoolingEmber & Thermopile System      : CoolingEmber, Thermopile, BumperWall, EnergyPulse.
  *   7. GameState                             : State, progress & settings.
  *   8. DrawUtils                             : Cartoon/pixel Canvas helpers.
  *   9. Environment Objects                   : Silos, platforms, chutes, belts.
@@ -225,19 +225,37 @@ class AudioFeedback {
     this._playTone(420, 0.18, "triangle", 0.11, 840);
     setTimeout(() => this._playTone(720, 0.22, "sine", 0.09, 1080), 80);
   }
+
+  playDirectReject() {
+    this._playTone(170, 0.14, "sawtooth", 0.06, 110);
+  }
+
+  playAlignTick() {
+    this._playTone(480, 0.03, "square", 0.025, 520);
+  }
 }
 
 /* --------------------------------------------------------------------------
-   2. Input Manager
+   3. Input Manager (Keyboard & Canvas Pointer)
    -------------------------------------------------------------------------- */
 
 /**
- * Tracks active keyboard keys and single-frame key presses cleanly.
+ * Tracks active keyboard keys, single-frame presses, and logical pointer state.
  */
 class InputManager {
   constructor() {
     this.keysDown = new Set();
     this.keysPressed = new Set();
+    this.canvas = null;
+    this.pointer = {
+      x: CONFIG.LOGICAL_WIDTH * 0.5,
+      y: CONFIG.LOGICAL_HEIGHT * 0.5,
+      down: false,
+      justPressed: false,
+      justReleased: false,
+      wheelDelta: 0,
+      inside: false,
+    };
 
     this._onKeyDown = (event) => {
       const code = event.code;
@@ -257,11 +275,54 @@ class InputManager {
     this._onBlur = () => {
       this.keysDown.clear();
       this.keysPressed.clear();
+      this.pointer.down = false;
+    };
+
+    this._updatePointerPos = (event) => {
+      if (!this.canvas) return;
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      this.pointer.x = ((event.clientX - rect.left) / rect.width) * CONFIG.LOGICAL_WIDTH;
+      this.pointer.y = ((event.clientY - rect.top) / rect.height) * CONFIG.LOGICAL_HEIGHT;
+      this.pointer.inside = true;
+    };
+
+    this._onMouseMove = (event) => this._updatePointerPos(event);
+    this._onMouseDown = (event) => {
+      if (event.button !== 0) return;
+      this._updatePointerPos(event);
+      this.pointer.down = true;
+      this.pointer.justPressed = true;
+    };
+    this._onMouseUp = (event) => {
+      if (event.button !== 0) return;
+      this._updatePointerPos(event);
+      this.pointer.down = false;
+      this.pointer.justReleased = true;
+    };
+    this._onMouseLeave = () => {
+      this.pointer.inside = false;
+    };
+    this._onWheel = (event) => {
+      this._updatePointerPos(event);
+      this.pointer.wheelDelta += Math.sign(event.deltaY);
+      event.preventDefault();
     };
 
     window.addEventListener("keydown", this._onKeyDown);
     window.addEventListener("keyup", this._onKeyUp);
     window.addEventListener("blur", this._onBlur);
+    window.addEventListener("mouseup", this._onMouseUp);
+  }
+
+  /** Attaches logical pointer listeners to the game canvas element. */
+  attachCanvas(canvas) {
+    if (this.canvas === canvas) return;
+    this.canvas = canvas;
+    canvas.addEventListener("mousemove", this._onMouseMove);
+    canvas.addEventListener("mousedown", this._onMouseDown);
+    canvas.addEventListener("mouseleave", this._onMouseLeave);
+    canvas.addEventListener("wheel", this._onWheel, { passive: false });
   }
 
   /** Returns true while the given key code is held down. */
@@ -274,9 +335,12 @@ class InputManager {
     return this.keysPressed.has(code);
   }
 
-  /** Clears single-frame pressed keys at the end of each update tick. */
+  /** Clears single-frame pressed keys and pointer triggers at frame end. */
   endFrame() {
     this.keysPressed.clear();
+    this.pointer.justPressed = false;
+    this.pointer.justReleased = false;
+    this.pointer.wheelDelta = 0;
   }
 
   /** Removes attached event listeners if the game instance is torn down. */
@@ -284,6 +348,13 @@ class InputManager {
     window.removeEventListener("keydown", this._onKeyDown);
     window.removeEventListener("keyup", this._onKeyUp);
     window.removeEventListener("blur", this._onBlur);
+    window.removeEventListener("mouseup", this._onMouseUp);
+    if (this.canvas) {
+      this.canvas.removeEventListener("mousemove", this._onMouseMove);
+      this.canvas.removeEventListener("mousedown", this._onMouseDown);
+      this.canvas.removeEventListener("mouseleave", this._onMouseLeave);
+      this.canvas.removeEventListener("wheel", this._onWheel);
+    }
   }
 }
 
@@ -1387,19 +1458,21 @@ class CoolingEmber {
 }
 
 /**
- * Reflective industrial bumper wall that deflects energy pulses with visual flash & sparks.
+ * Angled reflective industrial bumper wall that deflects energy pulses using
+ * exact rotated OBB normal reflection and upgrades pulses into valid heat-gradient pulses.
  */
 class BumperWall {
   constructor(options) {
-    this.x = options.x;
-    this.y = options.y;
-    this.width = options.width;
-    this.height = options.height;
-    this.left = this.x;
-    this.right = this.x + this.width;
-    this.top = this.y;
-    this.bottom = this.y + this.height;
-    this.orientation = options.orientation || (this.width >= this.height ? "horizontal" : "vertical");
+    this.width = options.width ?? 100;
+    this.height = options.height ?? 18;
+    // Support both center-based (cx, cy) and top-left (x, y) definitions
+    this.cx = options.cx ?? ((options.x ?? 0) + this.width * 0.5);
+    this.cy = options.cy ?? ((options.y ?? 0) + this.height * 0.5);
+    this.x = this.cx - this.width * 0.5;
+    this.y = this.cy - this.height * 0.5;
+    this.angleDeg = options.angleDeg ?? 0;
+    this.angleRad = (this.angleDeg * Math.PI) / 180;
+    this.isAngled = Math.abs(this.angleDeg) >= 1;
     this.hitFlash = 0;
   }
 
@@ -1415,86 +1488,238 @@ class BumperWall {
 
   draw(ctx, time) {
     const C = CONFIG.COLORS;
-    const glow = 0.5 + 0.5 * Math.sin(time * 4 + this.x * 0.02);
+    const glow = 0.5 + 0.5 * Math.sin(time * 4 + this.cx * 0.02);
     const flashBoost = this.hitFlash * 0.55;
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
 
     ctx.save();
-    DrawUtils.rivetedPlate(ctx, this.x, this.y, this.width, this.height, C.metalMid, C.metalHighlight, C.metalOutline, 24);
+    ctx.translate(this.cx, this.cy);
+    ctx.rotate(this.angleRad);
 
-    // Glowing orange bumper contact strip
-    ctx.fillStyle = this.hitFlash > 0.2 ? C.energyHot : `rgba(255, 132, 36, ${Math.min(1, 0.55 + glow * 0.25 + flashBoost)})`;
-    if (this.orientation === "horizontal") {
-      ctx.fillRect(this.x + 4, this.y + this.height - 6, this.width - 8, 4);
-      ctx.fillRect(this.x + 4, this.y + 2, this.width - 8, 3);
-    } else {
-      ctx.fillRect(this.x + 2, this.y + 4, 4, this.height - 8);
-      ctx.fillRect(this.x + this.width - 6, this.y + 4, 4, this.height - 8);
-    }
+    // Metallic bumper mounting bracket & riveted body
+    DrawUtils.rivetedPlate(ctx, -hw, -hh, this.width, this.height, C.metalMid, C.metalHighlight, C.metalOutline, 24);
+
+    // Glowing orange reflective contact strips
+    ctx.fillStyle =
+      this.hitFlash > 0.2
+        ? C.energyHot
+        : `rgba(255, 132, 36, ${Math.min(1, 0.58 + glow * 0.25 + flashBoost)})`;
+    ctx.fillRect(-hw + 4, hh - 5, this.width - 8, 3.5);
+    ctx.fillRect(-hw + 4, -hh + 1.5, this.width - 8, 3.5);
 
     if (this.hitFlash > 0) {
       ctx.strokeStyle = `rgba(255, 227, 156, ${this.hitFlash})`;
       ctx.lineWidth = 3;
-      ctx.strokeRect(this.x - 2, this.y - 2, this.width + 4, this.height + 4);
+      ctx.strokeRect(-hw - 2, -hh - 2, this.width + 4, this.height + 4);
     }
+
     ctx.restore();
   }
 }
 
+const THERMOPILE_STATES = Object.freeze({
+  INACTIVE: "inactive",
+  CHARGING: "charging",
+  FULLY_CHARGED: "fully_charged",
+});
+
 /**
- * Thermopile Receiver Array that absorbs energy pulses to build charge.
+ * Reusable Silo-Chute Thermopile array.
+ * Supports keyboard/mouse alignment adjustments, individual charge values (0..100%),
+ * inactive/charging/fully_charged states, glowing animations, and strict validation
+ * requiring pulses to rebound from at least one angled bumper wall first.
  */
-class ThermopileArray {
+class Thermopile {
+  /**
+   * @param {object} options
+   * @param {number} options.x - Center X position.
+   * @param {number} options.y - Center Y position.
+   * @param {string} [options.label]
+   * @param {number} [options.alignmentDeg] - Initial collector intake angle in degrees.
+   */
   constructor(options) {
-    this.x = options.x;
-    this.y = options.y;
-    this.width = options.width ?? 48;
-    this.height = options.height ?? 44;
+    this.cx = options.cx ?? ((options.x ?? 0) + (options.width ?? 52) * 0.5);
+    this.cy = options.cy ?? ((options.y ?? 0) + (options.height ?? 52) * 0.5);
+    this.width = options.width ?? 54;
+    this.height = options.height ?? 54;
+    this.x = this.cx - this.width * 0.5;
+    this.y = this.cy - this.height * 0.5;
     this.left = this.x;
     this.right = this.x + this.width;
     this.top = this.y;
     this.bottom = this.y + this.height;
-    this.label = options.label || "Array";
-    this.maxCharge = options.maxCharge ?? 1;
+    this.radius = options.radius ?? 29;
+
+    this.label = options.label || "Thermopile";
+    this.defaultAlignmentDeg = options.alignmentDeg ?? -90;
+    this.interactRadius = options.interactRadius ?? 105;
+
     this.reset();
   }
 
   reset() {
-    this.charge = 0;
+    this.chargeValue = 0; // Individual stored charge 0..100
+    this.displayCharge = 0;
+    this.state = THERMOPILE_STATES.INACTIVE;
+    this.alignmentDeg = this.defaultAlignmentDeg;
     this.hitFlash = 0;
+    this.rejectFlash = 0;
+    this.wavePhase = 0;
+    this.isHovered = false;
+    this.isSelected = false;
+    this.isPlayerNear = false;
+    this.feedbackPopup = null;
+  }
+
+  get alignmentRad() {
+    return (this.alignmentDeg * Math.PI) / 180;
   }
 
   get isCharged() {
-    return this.charge >= this.maxCharge;
+    return this.state === THERMOPILE_STATES.FULLY_CHARGED;
   }
 
-  receivePulse() {
-    const newlyCharged = !this.isCharged && this.charge + 1 >= this.maxCharge;
-    this.charge = Math.min(this.maxCharge, this.charge + 1);
-    this.hitFlash = 1;
-    return newlyCharged;
+  get chargePercent() {
+    return Math.round(this.chargeValue);
   }
 
-  update(dt) {
-    if (this.hitFlash > 0) {
-      this.hitFlash = Math.max(0, this.hitFlash - dt * 2.5);
+  /** Adjusts collector alignment angle in degrees (wrapped to [-180, 180]). */
+  rotateAlignment(deltaDeg) {
+    let next = (this.alignmentDeg + deltaDeg) % 360;
+    if (next > 180) next -= 360;
+    if (next < -180) next += 360;
+    this.alignmentDeg = next;
+  }
+
+  /** Points the collector intake directly toward a logical world point (x, y). */
+  aimAtPoint(targetX, targetY) {
+    const angle = (Math.atan2(targetY - this.cy, targetX - this.cx) * 180) / Math.PI;
+    this.alignmentDeg = angle;
+  }
+
+  /** Checks whether a logical pointer point falls within the interactive thermopile dial. */
+  containsPoint(px, py) {
+    return Math.hypot(px - this.cx, py - this.cy) <= this.radius + 16;
+  }
+
+  /**
+   * Evaluates an incoming EnergyPulse against the angled-bumper rebound rule
+   * and collector alignment.
+   * @param {EnergyPulse} pulse
+   * @returns {{accepted:boolean, reason:string, gain:number}}
+   */
+  receivePulse(pulse) {
+    // IMPORTANT RULE: A direct pulse from a cooling ember must NEVER activate a thermopile!
+    if (!pulse || pulse.angledReboundCount < 1) {
+      this.rejectFlash = 1;
+      this.feedbackPopup = {
+        text: "DIRECT PULSE BLOCKED — BOUNCE OFF ANGLED BUMPER!",
+        color: "#ff8c69",
+        timer: 1.5,
+        maxTimer: 1.5,
+      };
+      return { accepted: false, reason: "direct_pulse_rejected", gain: 0 };
     }
+
+    // Check alignment between incoming pulse direction and collector intake direction
+    const pMag = Math.hypot(pulse.vx, pulse.vy) || 1;
+    const incomingDirX = -pulse.vx / pMag;
+    const incomingDirY = -pulse.vy / pMag;
+    const alignDirX = Math.cos(this.alignmentRad);
+    const alignDirY = Math.sin(this.alignmentRad);
+    const alignmentDot = incomingDirX * alignDirX + incomingDirY * alignDirY;
+
+    let gain = 25;
+    let label = "+25% PARTIAL (Align Intake!)";
+    if (alignmentDot >= 0.45) {
+      gain = 50;
+      label = "+50% ALIGNED HEAT PULSE!";
+    } else if (alignmentDot >= 0.0) {
+      gain = 35;
+      label = "+35% HEAT PULSE!";
+    }
+
+    const prevState = this.state;
+    this.chargeValue = Math.min(100, this.chargeValue + gain);
+    this.hitFlash = 1;
+
+    if (this.chargeValue >= 100) {
+      this.state = THERMOPILE_STATES.FULLY_CHARGED;
+      if (prevState !== THERMOPILE_STATES.FULLY_CHARGED) {
+        label = `${this.label.toUpperCase()} 100% CHARGED!`;
+      }
+    } else if (this.chargeValue > 0) {
+      this.state = THERMOPILE_STATES.CHARGING;
+    }
+
+    this.feedbackPopup = {
+      text: label,
+      color: this.state === THERMOPILE_STATES.FULLY_CHARGED ? "#ffe39c" : "#ff9d3b",
+      timer: 1.45,
+      maxTimer: 1.45,
+    };
+
+    return { accepted: true, reason: "valid_heat_gradient", gain };
   }
 
-  draw(ctx, time) {
+  update(dt, player = null, pointer = null) {
+    this.wavePhase += dt * (this.state === THERMOPILE_STATES.FULLY_CHARGED ? 5.2 : 3.2);
+
+    // Smooth visual charge interpolation
+    const diff = this.chargeValue - this.displayCharge;
+    if (Math.abs(diff) > 0.1) {
+      this.displayCharge += diff * Math.min(1, dt * 8);
+    } else {
+      this.displayCharge = this.chargeValue;
+    }
+
+    if (this.hitFlash > 0) {
+      this.hitFlash = Math.max(0, this.hitFlash - dt * 2.2);
+    }
+    if (this.rejectFlash > 0) {
+      this.rejectFlash = Math.max(0, this.rejectFlash - dt * 2.5);
+    }
+    if (this.feedbackPopup) {
+      this.feedbackPopup.timer -= dt;
+      if (this.feedbackPopup.timer <= 0) {
+        this.feedbackPopup = null;
+      }
+    }
+
+    this.isPlayerNear = player
+      ? Math.hypot(player.x - this.cx, player.centerY - this.cy) <= this.interactRadius
+      : false;
+    this.isHovered = pointer && pointer.inside ? this.containsPoint(pointer.x, pointer.y) : false;
+  }
+
+  /**
+   * Renders the thermopile housing, rotatable intake dish, glowing charge animation,
+   * percentage indicator, state label, and popup feedback.
+   */
+  draw(ctx, time, showControls = false) {
     const C = CONFIG.COLORS;
-    const cx = this.x + this.width * 0.5;
-    const cy = this.y + this.height * 0.5;
-    const pulse = 0.65 + 0.35 * Math.sin(time * 4.5 + this.x * 0.01);
+    const cx = this.cx;
+    const cy = this.cy;
+    const chargeRatio = Math.max(0, Math.min(1, this.displayCharge / 100));
+    const pulse = 0.65 + 0.35 * Math.sin(this.wavePhase);
 
     ctx.save();
 
-    // Charged / hit aura
-    if (this.isCharged || this.hitFlash > 0) {
-      const auraR = 38 + this.hitFlash * 16;
-      const alpha = this.isCharged ? 0.34 * pulse + this.hitFlash * 0.3 : this.hitFlash * 0.45;
-      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, auraR);
+    // 1. State glow aura (charging & fully charged animations)
+    if (this.state !== THERMOPILE_STATES.INACTIVE || this.hitFlash > 0) {
+      const auraR =
+        this.state === THERMOPILE_STATES.FULLY_CHARGED
+          ? 50 + pulse * 8
+          : 36 + chargeRatio * 14 + this.hitFlash * 16;
+      const alpha =
+        this.state === THERMOPILE_STATES.FULLY_CHARGED
+          ? 0.42 * pulse + this.hitFlash * 0.35
+          : 0.24 * chargeRatio + this.hitFlash * 0.45;
+
+      const grad = ctx.createRadialGradient(cx, cy, 6, cx, cy, auraR);
       grad.addColorStop(0, `rgba(255, 227, 156, ${alpha})`);
-      grad.addColorStop(0.55, `rgba(255, 118, 24, ${alpha * 0.7})`);
+      grad.addColorStop(0.55, `rgba(255, 118, 24, ${alpha * 0.72})`);
       grad.addColorStop(1, "rgba(255, 102, 20, 0)");
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -1502,29 +1727,133 @@ class ThermopileArray {
       ctx.fill();
     }
 
-    // Outer metallic housing
-    DrawUtils.rivetedPlate(ctx, this.x, this.y, this.width, this.height, C.metalDark, C.metalLight, C.metalOutline, 20);
+    // 2. Rotatable intake sightline cone & collector dish
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(this.alignmentRad);
 
-    // Copper coil banks & glowing glass chamber
-    const tubeColor = this.isCharged ? C.energyBright : "#3d2214";
-    DrawUtils.outlinedRect(ctx, this.x + 10, this.y + 8, this.width - 20, this.height - 16, tubeColor, C.metalOutline, 1.5);
+    // Subtle directional alignment guide cone
+    const coneLen = this.isHovered || this.isSelected || this.isPlayerNear ? 68 : 42;
+    const coneAlpha = this.isHovered || this.isSelected || this.isPlayerNear ? 0.24 : 0.1;
+    ctx.fillStyle = `rgba(255, 185, 84, ${coneAlpha})`;
+    ctx.beginPath();
+    ctx.moveTo(18, 0);
+    ctx.lineTo(18 + coneLen, -coneLen * 0.44);
+    ctx.lineTo(18 + coneLen, coneLen * 0.44);
+    ctx.closePath();
+    ctx.fill();
 
-    if (this.isCharged) {
-      ctx.fillStyle = C.energyHot;
-      ctx.fillRect(this.x + 14, this.y + 11, this.width - 28, this.height - 22);
+    // Copper collector funnel prongs pointing along alignment angle
+    DrawUtils.outlinedRect(ctx, 18, -14, 13, 28, C.woodTrim, C.metalOutline, 2, C.grainBright);
+    ctx.fillStyle = this.state === THERMOPILE_STATES.FULLY_CHARGED ? C.energyHot : C.energyBright;
+    ctx.fillRect(28, -9, 4, 18);
+    ctx.restore();
+
+    // 3. Selection / Hover highlight ring
+    if (this.isHovered || this.isSelected || this.isPlayerNear) {
+      ctx.strokeStyle = this.isSelected ? C.energyHot : C.grainBright;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, this.radius + 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
 
-    // Horizontal copper induction rings
-    ctx.fillStyle = C.woodTrim;
-    ctx.fillRect(this.x + 7, this.y + 14, this.width - 14, 3);
-    ctx.fillRect(this.x + 7, this.y + this.height - 17, this.width - 14, 3);
+    // 4. Main metallic housing & animated internal heat-gradient charge column
+    DrawUtils.rivetedPlate(ctx, this.x, this.y, this.width, this.height, C.metalDark, C.metalLight, C.metalOutline, 22);
 
-    // Status indicator pip
-    ctx.fillStyle = this.isCharged ? C.energyHot : "#6e5638";
-    ctx.fillRect(cx - 4, this.y - 7, 8, 5);
-    ctx.strokeStyle = C.metalOutline;
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(cx - 4, this.y - 7, 8, 5);
+    const chamberX = this.x + 11;
+    const chamberY = this.y + 9;
+    const chamberW = this.width - 22;
+    const chamberH = this.height - 18;
+    DrawUtils.outlinedRect(ctx, chamberX, chamberY, chamberW, chamberH, "#1a110c", C.metalOutline, 1.5);
+
+    if (chargeRatio > 0) {
+      const fillH = Math.max(4, (chamberH - 4) * chargeRatio);
+      const fillY = chamberY + chamberH - 2 - fillH;
+      const fillGrad = ctx.createLinearGradient(cx, fillY + fillH, cx, fillY);
+      fillGrad.addColorStop(0, C.energyCore);
+      fillGrad.addColorStop(0.6, C.energyBright);
+      fillGrad.addColorStop(1, C.energyHot);
+      ctx.fillStyle = fillGrad;
+      ctx.fillRect(chamberX + 2, fillY, chamberW - 4, fillH);
+
+      // Animated rising shimmer band inside charging chamber
+      if (this.state === THERMOPILE_STATES.CHARGING || this.state === THERMOPILE_STATES.FULLY_CHARGED) {
+        const waveY = fillY + ((1 - ((time * 1.4) % 1)) * Math.max(2, fillH - 4));
+        ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+        ctx.fillRect(chamberX + 2, waveY, chamberW - 4, 3);
+      }
+    }
+
+    // Copper coil bands across chamber
+    ctx.fillStyle = C.woodTrim;
+    ctx.fillRect(this.x + 8, this.y + 16, this.width - 16, 3);
+    ctx.fillRect(this.x + 8, this.y + this.height - 19, this.width - 16, 3);
+
+    // Reject flash outline if struck by direct non-rebounded pulse
+    if (this.rejectFlash > 0) {
+      ctx.strokeStyle = `rgba(255, 92, 64, ${this.rejectFlash})`;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(this.x - 3, this.y - 3, this.width + 6, this.height + 6);
+    }
+
+    // 5. Individual Charging Percentage & State Pill above Thermopile
+    const stateLabel =
+      this.state === THERMOPILE_STATES.FULLY_CHARGED
+        ? "CHARGED"
+        : this.state === THERMOPILE_STATES.CHARGING
+          ? "CHARGING"
+          : "INACTIVE";
+    const badgeText = `${this.chargePercent}% ${stateLabel}`;
+    const badgeW = Math.max(76, badgeText.length * 6.4 + 14);
+    const badgeY = this.y - 26;
+
+    DrawUtils.outlinedRect(
+      ctx,
+      cx - badgeW * 0.5,
+      badgeY,
+      badgeW,
+      19,
+      C.hudBg,
+      this.state === THERMOPILE_STATES.FULLY_CHARGED ? C.energyHot : C.hudBorder,
+      1.5
+    );
+    ctx.fillStyle =
+      this.state === THERMOPILE_STATES.FULLY_CHARGED
+        ? C.energyHot
+        : this.state === THERMOPILE_STATES.CHARGING
+          ? C.energyBright
+          : C.textMuted;
+    ctx.font = "700 10px Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(badgeText, cx, badgeY + 13);
+
+    // 6. Alignment control hint when selected, hovered, or player nearby
+    if (showControls && (this.isHovered || this.isSelected || this.isPlayerNear)) {
+      const hint = "Drag/Wheel or [Q]/[C] Align";
+      const hw = hint.length * 6.2 + 16;
+      const hy = this.bottom + 8;
+      DrawUtils.outlinedRect(ctx, cx - hw * 0.5, hy, hw, 19, C.hudBg, C.grainBright, 1.2);
+      ctx.fillStyle = C.grainBright;
+      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillText(hint, cx, hy + 13);
+    }
+
+    // 7. Floating feedback popup on valid energy or direct pulse rejection
+    if (this.feedbackPopup) {
+      const t = Math.max(0, this.feedbackPopup.timer / this.feedbackPopup.maxTimer);
+      const lift = (1 - t) * 22;
+      ctx.globalAlpha = Math.min(1, t * 1.4);
+      ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#0d0e11";
+      ctx.fillText(this.feedbackPopup.text, cx + 1, this.y - 34 - lift + 1);
+      ctx.fillStyle = this.feedbackPopup.color;
+      ctx.fillText(this.feedbackPopup.text, cx, this.y - 34 - lift);
+      ctx.globalAlpha = 1;
+    }
 
     ctx.restore();
   }
@@ -1532,8 +1861,7 @@ class ThermopileArray {
 
 /**
  * Energy pulse projectile emitted by a CoolingEmber.
- * Leaves a glowing orange ribbon trail, sheds particles, bounces off BumperWalls
- * and hall boundaries, and energizes ThermopileArrays.
+ * Becomes a valid heat-gradient pulse only after rebounding from >= 1 angled BumperWall.
  */
 class EnergyPulse {
   constructor(options) {
@@ -1543,22 +1871,26 @@ class EnergyPulse {
     this.vx = options.vx * this.speed;
     this.vy = options.vy * this.speed;
     this.radius = options.radius ?? 9;
-    this.life = options.life ?? 4.6;
+    this.life = options.life ?? 4.8;
     this.maxLife = this.life;
     this.bounces = 0;
+    this.angledReboundCount = 0; // Must reach >= 1 from an angled BumperWall to charge Thermopiles
     this.maxBounces = options.maxBounces ?? 6;
     this.alive = true;
 
     this.trail = [{ x: this.x, y: this.y }];
-    this.maxTrailLength = 26;
-    this.sparks = [];
+    this.maxTrailLength = 28;
+  }
+
+  get isValidHeatGradient() {
+    return this.angledReboundCount >= 1;
   }
 
   /**
-   * Moves pulse, checks BumperWalls, ThermopileArrays, and hall bounds,
+   * Moves pulse, checks angled BumperWalls, Thermopile arrays, and hall bounds,
    * and updates trail + particle sparks.
    */
-  update(dt, bumperWalls, thermopileArrays, wallSolids, bounds, audio = null, onParticles = null) {
+  update(dt, bumperWalls, thermopiles, wallSolids, bounds, audio = null, onParticles = null) {
     if (!this.alive) return;
 
     this.life -= dt;
@@ -1567,7 +1899,6 @@ class EnergyPulse {
       return;
     }
 
-    // Sub-step motion for reliable collision at high pulse speed
     const steps = 2;
     const subDt = dt / steps;
 
@@ -1578,33 +1909,41 @@ class EnergyPulse {
       this.x += this.vx * subDt;
       this.y += this.vy * subDt;
 
-      // 1) Check Thermopile Array absorption
-      for (const arr of thermopileArrays) {
-        if (this._circleIntersectsRect(arr)) {
-          arr.receivePulse();
+      // 1) Check Thermopile collision (strictly requires angledReboundCount >= 1!)
+      for (const tp of thermopiles) {
+        if (this._circleIntersectsRect(tp)) {
+          const result = tp.receivePulse(this);
           this.trail.push({ x: this.x, y: this.y });
           this.alive = false;
-          if (audio) audio.playArrayCharge();
-          if (onParticles) onParticles(this.x, this.y, 18, true);
+          if (result.accepted) {
+            if (audio) audio.playArrayCharge();
+            if (onParticles) onParticles(this.x, this.y, 18, true);
+          } else {
+            if (audio) audio.playDirectReject();
+            if (onParticles) onParticles(this.x, this.y, 8, false);
+          }
           return;
         }
       }
 
-      // 2) Check BumperWall reflections
+      // 2) Check angled BumperWall reflections (upgrades pulse to valid heat-gradient)
       let bounced = false;
       for (const bumper of bumperWalls) {
-        if (this._reflectFromRect(prevX, prevY, bumper)) {
+        if (this._reflectFromRotatedBumper(bumper)) {
           bumper.triggerHit();
           this.bounces += 1;
-          this.life = Math.min(this.maxLife, this.life + 0.45);
+          if (bumper.isAngled) {
+            this.angledReboundCount += 1;
+          }
+          this.life = Math.min(this.maxLife, this.life + 0.55);
           bounced = true;
           if (audio) audio.playBumperHit();
-          if (onParticles) onParticles(this.x, this.y, 10, false);
+          if (onParticles) onParticles(this.x, this.y, 12, this.isValidHeatGradient);
           break;
         }
       }
 
-      // 3) Check solid silo walls & outer hall boundaries
+      // 3) Check solid silo walls & outer hall boundaries (do NOT count as angled bumper rebounds)
       if (!bounced) {
         for (const wall of wallSolids) {
           if (wall.kind === "ground") continue;
@@ -1645,13 +1984,11 @@ class EnergyPulse {
       }
     }
 
-    // Record visible energy trail point
     this.trail.push({ x: this.x, y: this.y });
     if (this.trail.length > this.maxTrailLength) {
       this.trail.shift();
     }
 
-    // Shed small spark particles along flight path
     if (Math.random() < dt * 45 && onParticles) {
       onParticles(this.x + (Math.random() - 0.5) * 6, this.y + (Math.random() - 0.5) * 6, 1, false);
     }
@@ -1661,6 +1998,76 @@ class EnergyPulse {
     const cx = Math.max(rect.left, Math.min(rect.right, this.x));
     const cy = Math.max(rect.top, Math.min(rect.bottom, this.y));
     return Math.hypot(this.x - cx, this.y - cy) <= this.radius;
+  }
+
+  /**
+   * Exact specular reflection off a rotated BumperWall using local OBB coordinates.
+   */
+  _reflectFromRotatedBumper(bumper) {
+    const cos = Math.cos(-bumper.angleRad);
+    const sin = Math.sin(-bumper.angleRad);
+    const dx = this.x - bumper.cx;
+    const dy = this.y - bumper.cy;
+
+    // Transform pulse center and velocity into bumper-local space
+    const lx = cos * dx - sin * dy;
+    const ly = sin * dx + cos * dy;
+    const hw = bumper.width * 0.5;
+    const hh = bumper.height * 0.5;
+
+    const closestX = Math.max(-hw, Math.min(hw, lx));
+    const closestY = Math.max(-hh, Math.min(hh, ly));
+    const distX = lx - closestX;
+    const distY = ly - closestY;
+    const dist = Math.hypot(distX, distY);
+
+    if (dist > this.radius) {
+      return false;
+    }
+
+    let nx = 0;
+    let ny = -1;
+    if (dist > 0.0001) {
+      nx = distX / dist;
+      ny = distY / dist;
+    } else {
+      // Fallback if center is inside OBB
+      const penX = hw - Math.abs(lx);
+      const penY = hh - Math.abs(ly);
+      if (penX < penY) {
+        nx = lx >= 0 ? 1 : -1;
+        ny = 0;
+      } else {
+        nx = 0;
+        ny = ly >= 0 ? 1 : -1;
+      }
+    }
+
+    const lvx = cos * this.vx - sin * this.vy;
+    const lvy = sin * this.vx + cos * this.vy;
+    const dot = lvx * nx + lvy * ny;
+
+    // Reflect only if moving toward the surface normal
+    let rvx = lvx;
+    let rvy = lvy;
+    if (dot < 0) {
+      rvx = lvx - 2 * dot * nx;
+      rvy = lvy - 2 * dot * ny;
+    }
+
+    // Push pulse cleanly outside bumper surface in local space
+    const outLx = closestX + nx * (this.radius + 1);
+    const outLy = closestY + ny * (this.radius + 1);
+
+    // Transform back to world space
+    const wCos = Math.cos(bumper.angleRad);
+    const wSin = Math.sin(bumper.angleRad);
+    this.x = bumper.cx + (wCos * outLx - wSin * outLy);
+    this.y = bumper.cy + (wSin * outLx + wCos * outLy);
+    this.vx = wCos * rvx - wSin * rvy;
+    this.vy = wSin * rvx + wCos * rvy;
+
+    return true;
   }
 
   _reflectFromRect(prevX, prevY, rect) {
@@ -1680,7 +2087,6 @@ class EnergyPulse {
       this.vy = fromTop ? -Math.abs(this.vy) : Math.abs(this.vy);
       this.y = fromTop ? rect.top - this.radius : rect.bottom + this.radius;
     } else {
-      // Nearest face fallback
       const dLeft = Math.abs(this.x - rect.left);
       const dRight = Math.abs(rect.right - this.x);
       const dTop = Math.abs(this.y - rect.top);
@@ -1696,12 +2102,15 @@ class EnergyPulse {
     return true;
   }
 
-  /** Draws the visible energy trail ribbon and glowing pulse core. */
+  /**
+   * Draws the energy pulse. Visually distinguishes raw direct ember pulses
+   * from valid heat-gradient pulses after an angled bumper rebound.
+   */
   draw(ctx) {
     const C = CONFIG.COLORS;
+    const valid = this.isValidHeatGradient;
     ctx.save();
 
-    // Tapered glowing energy trail
     if (this.trail.length >= 2) {
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -1711,15 +2120,19 @@ class EnergyPulse {
         const p0 = this.trail[i - 1];
         const p1 = this.trail[i];
 
-        ctx.strokeStyle = `rgba(255, 102, 20, ${t * 0.55})`;
-        ctx.lineWidth = Math.max(2, t * 14);
+        ctx.strokeStyle = valid
+          ? `rgba(255, 86, 16, ${t * 0.68})`
+          : `rgba(190, 130, 74, ${t * 0.32})`;
+        ctx.lineWidth = Math.max(2, t * (valid ? 15 : 8));
         ctx.beginPath();
         ctx.moveTo(p0.x, p0.y);
         ctx.lineTo(p1.x, p1.y);
         ctx.stroke();
 
-        ctx.strokeStyle = `rgba(255, 227, 156, ${t * 0.85})`;
-        ctx.lineWidth = Math.max(1, t * 5);
+        ctx.strokeStyle = valid
+          ? `rgba(255, 232, 164, ${t * 0.92})`
+          : `rgba(243, 197, 86, ${t * 0.45})`;
+        ctx.lineWidth = Math.max(1, t * (valid ? 5.5 : 2.5));
         ctx.beginPath();
         ctx.moveTo(p0.x, p0.y);
         ctx.lineTo(p1.x, p1.y);
@@ -1727,22 +2140,21 @@ class EnergyPulse {
       }
     }
 
-    // Glowing outer pulse halo
-    const halo = ctx.createRadialGradient(this.x, this.y, 2, this.x, this.y, this.radius * 2.4);
-    halo.addColorStop(0, "rgba(255, 240, 190, 0.95)");
-    halo.addColorStop(0.45, "rgba(255, 130, 32, 0.7)");
+    const haloR = valid ? this.radius * 2.6 : this.radius * 1.7;
+    const halo = ctx.createRadialGradient(this.x, this.y, 2, this.x, this.y, haloR);
+    halo.addColorStop(0, valid ? "rgba(255, 244, 200, 0.96)" : "rgba(243, 197, 86, 0.68)");
+    halo.addColorStop(0.45, valid ? "rgba(255, 118, 24, 0.78)" : "rgba(199, 100, 52, 0.35)");
     halo.addColorStop(1, "rgba(255, 102, 20, 0)");
     ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(this.x, this.y, this.radius * 2.4, 0, Math.PI * 2);
+    ctx.arc(this.x, this.y, haloR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Hot energy core
-    ctx.fillStyle = C.energyHot;
-    ctx.strokeStyle = C.energyCore;
+    ctx.fillStyle = valid ? C.energyHot : C.grainBright;
+    ctx.strokeStyle = valid ? C.energyCore : C.woodTrim;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(this.x, this.y, this.radius * 0.72, 0, Math.PI * 2);
+    ctx.arc(this.x, this.y, this.radius * (valid ? 0.78 : 0.62), 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -2691,7 +3103,7 @@ class EnvironmentScene {
     // Structured physical collision geometry matching the rendered environment
     this.colliders = this._buildColliders();
 
-    // Cooling Ember energy sources, Bumper Walls, Thermopile Arrays & active Pulses
+    // Cooling Ember energy sources, Angled Bumper Walls, Silo-Chute Thermopiles & Pulses
     this.embers = [
       new CoolingEmber({ x: 170, y: 570, label: "West Conveyor Ember", aimY: -0.68 }),
       new CoolingEmber({ x: 392, y: 454, label: "Lower Terrace Ember", aimY: -0.62 }),
@@ -2700,19 +3112,21 @@ class EnvironmentScene {
     ];
 
     this.bumperWalls = [
-      new BumperWall({ x: 220, y: 205, width: 18, height: 84, orientation: "vertical" }),
-      new BumperWall({ x: 420, y: 112, width: 112, height: 18, orientation: "horizontal" }),
-      new BumperWall({ x: 604, y: 194, width: 72, height: 18, orientation: "horizontal" }),
-      new BumperWall({ x: 748, y: 112, width: 112, height: 18, orientation: "horizontal" }),
-      new BumperWall({ x: 1036, y: 205, width: 18, height: 84, orientation: "vertical" }),
+      new BumperWall({ cx: 262, cy: 186, width: 96, height: 18, angleDeg: 38 }),
+      new BumperWall({ cx: 468, cy: 136, width: 120, height: 18, angleDeg: -18 }),
+      new BumperWall({ cx: 640, cy: 168, width: 96, height: 18, angleDeg: 22 }),
+      new BumperWall({ cx: 812, cy: 136, width: 120, height: 18, angleDeg: 18 }),
+      new BumperWall({ cx: 1012, cy: 204, width: 96, height: 18, angleDeg: -38 }),
     ];
 
-    this.thermopileArrays = [
-      new ThermopileArray({ x: 336, y: 226, label: "West Array" }),
-      new ThermopileArray({ x: 616, y: 288, label: "Core Array" }),
-      new ThermopileArray({ x: 892, y: 206, label: "East Array" }),
+    this.thermopiles = [
+      new Thermopile({ cx: 268, cy: 266, label: "Silo-01 Chute Array", alignmentDeg: -95 }),
+      new Thermopile({ cx: 640, cy: 312, label: "Central Core Array", alignmentDeg: -90 }),
+      new Thermopile({ cx: 1044, cy: 492, label: "Silo-02 Chute Array", alignmentDeg: -130 }),
     ];
 
+    this.selectedThermopileIndex = -1;
+    this.draggingThermopileIndex = -1;
     this.energyPulses = [];
     this.fadingTrails = [];
     this.energySparks = [];
@@ -2722,13 +3136,15 @@ class EnvironmentScene {
   resetEnergyMechanics() {
     this.embers.forEach((e) => e.reset());
     this.bumperWalls.forEach((b) => { b.hitFlash = 0; });
-    this.thermopileArrays.forEach((a) => a.reset());
+    this.thermopiles.forEach((t) => t.reset());
+    this.selectedThermopileIndex = -1;
+    this.draggingThermopileIndex = -1;
     this.energyPulses = [];
     this.fadingTrails = [];
     this.energySparks = [];
   }
 
-  /** Spawns orange spark particles when pulses bounce or charge arrays. */
+  /** Spawns orange spark particles when pulses bounce or charge thermopiles. */
   spawnEnergySparks(x, y, count, bigBurst = false) {
     for (let i = 0; i < count; i += 1) {
       const ang = Math.random() * Math.PI * 2;
@@ -2742,6 +3158,86 @@ class EnvironmentScene {
         maxLife: bigBurst ? 0.7 : 0.44,
         size: bigBurst ? 3 + Math.random() * 3 : 2 + Math.random() * 2,
       });
+    }
+  }
+
+  /**
+   * Handles mouse & keyboard alignment adjustments across all Thermopile arrays.
+   */
+  handleThermopileControls(dt, input, player, audio = null) {
+    const ptr = input.pointer;
+
+    // 1) Mouse click / drag / wheel interaction on any Thermopile
+    if (ptr.justPressed) {
+      let clickedIdx = -1;
+      for (let i = 0; i < this.thermopiles.length; i += 1) {
+        if (this.thermopiles[i].containsPoint(ptr.x, ptr.y)) {
+          clickedIdx = i;
+          break;
+        }
+      }
+      if (clickedIdx !== -1) {
+        this.selectedThermopileIndex = clickedIdx;
+        this.draggingThermopileIndex = clickedIdx;
+        this.thermopiles[clickedIdx].aimAtPoint(ptr.x, ptr.y);
+        if (audio) audio.playAlignTick();
+      } else {
+        this.draggingThermopileIndex = -1;
+      }
+    }
+
+    if (ptr.down && this.draggingThermopileIndex !== -1) {
+      this.thermopiles[this.draggingThermopileIndex].aimAtPoint(ptr.x, ptr.y);
+    }
+    if (ptr.justReleased) {
+      this.draggingThermopileIndex = -1;
+    }
+
+    if (ptr.wheelDelta !== 0) {
+      const hoverIdx = this.thermopiles.findIndex((t) => t.containsPoint(ptr.x, ptr.y));
+      const targetIdx = hoverIdx !== -1 ? hoverIdx : this.selectedThermopileIndex;
+      if (targetIdx !== -1) {
+        this.selectedThermopileIndex = targetIdx;
+        this.thermopiles[targetIdx].rotateAlignment(ptr.wheelDelta * 10);
+        if (audio) audio.playAlignTick();
+      }
+    }
+
+    // 2) Keyboard quick-select (1, 2, 3) or auto-target nearest Thermopile within player reach
+    if (input.wasPressed("Digit1") && this.thermopiles[0]) this.selectedThermopileIndex = 0;
+    if (input.wasPressed("Digit2") && this.thermopiles[1]) this.selectedThermopileIndex = 1;
+    if (input.wasPressed("Digit3") && this.thermopiles[2]) this.selectedThermopileIndex = 2;
+
+    let activeIdx = -1;
+    let bestDist = Infinity;
+    if (player) {
+      for (let i = 0; i < this.thermopiles.length; i += 1) {
+        const tp = this.thermopiles[i];
+        const d = Math.hypot(player.x - tp.cx, player.centerY - tp.cy);
+        if (d <= tp.interactRadius && d < bestDist) {
+          bestDist = d;
+          activeIdx = i;
+        }
+      }
+    }
+    if (activeIdx === -1) {
+      activeIdx = this.selectedThermopileIndex;
+    }
+
+    // Sync selection outline
+    this.thermopiles.forEach((tp, idx) => {
+      tp.isSelected = idx === activeIdx;
+    });
+
+    // Keyboard rotation: [Q] / [BracketLeft] CCW, [C] / [BracketRight] CW
+    if (activeIdx !== -1) {
+      const rotSpeed = 125;
+      let rotDir = 0;
+      if (input.isDown("KeyQ") || input.isDown("BracketLeft")) rotDir -= 1;
+      if (input.isDown("KeyC") || input.isDown("BracketRight")) rotDir += 1;
+      if (rotDir !== 0) {
+        this.thermopiles[activeIdx].rotateAlignment(rotDir * rotSpeed * dt);
+      }
     }
   }
 
@@ -2772,12 +3268,12 @@ class EnvironmentScene {
 
   getEnergyStatus() {
     const readyEmbers = this.embers.filter((e) => e.state === EMBER_STATES.READY).length;
-    const chargedArrays = this.thermopileArrays.filter((a) => a.isCharged).length;
+    const chargedArrays = this.thermopiles.filter((t) => t.isCharged).length;
     return {
       readyEmbers,
       totalEmbers: this.embers.length,
       chargedArrays,
-      totalArrays: this.thermopileArrays.length,
+      totalArrays: this.thermopiles.length,
       activePulses: this.energyPulses.length,
     };
   }
@@ -2878,13 +3374,13 @@ class EnvironmentScene {
     return this.colliders;
   }
 
-  update(dt, player = null, bounds = null, audio = null) {
+  update(dt, player = null, bounds = null, audio = null, pointer = null) {
     this.particles.update(dt);
 
-    // Update cooling embers, bumper walls, arrays, pulses, trails, and spark bursts
+    // Update cooling embers, angled bumper walls, thermopiles, pulses, trails, and spark bursts
     this.embers.forEach((ember) => ember.update(dt, player));
     this.bumperWalls.forEach((bumper) => bumper.update(dt));
-    this.thermopileArrays.forEach((arr) => arr.update(dt));
+    this.thermopiles.forEach((tp) => tp.update(dt, player, pointer));
 
     if (bounds) {
       for (let i = this.energyPulses.length - 1; i >= 0; i -= 1) {
@@ -2892,7 +3388,7 @@ class EnvironmentScene {
         pulse.update(
           dt,
           this.bumperWalls,
-          this.thermopileArrays,
+          this.thermopiles,
           this.colliders.solids,
           bounds,
           audio,
@@ -2900,7 +3396,12 @@ class EnvironmentScene {
         );
         if (!pulse.alive) {
           if (pulse.trail.length >= 2) {
-            this.fadingTrails.push({ points: pulse.trail, life: 0.42, maxLife: 0.42 });
+            this.fadingTrails.push({
+              points: pulse.trail,
+              life: 0.42,
+              maxLife: 0.42,
+              valid: pulse.isValidHeatGradient,
+            });
           }
           this.energyPulses.splice(i, 1);
         }
@@ -2940,9 +3441,9 @@ class EnvironmentScene {
     // Main foreground architecture & gameplay deck
     this._drawMainStructure(ctx, time);
 
-    // Bumper walls, Thermopile Arrays, Cooling Embers, Pulses & Energy Trails
+    // Bumper walls, Silo-Chute Thermopiles, Cooling Embers, Pulses & Energy Trails
     this.bumperWalls.forEach((bumper) => bumper.draw(ctx, time));
-    this.thermopileArrays.forEach((arr) => arr.draw(ctx, time));
+    this.thermopiles.forEach((tp) => tp.draw(ctx, time, state.mode === GAME_STATES.PLAYING));
     this.embers.forEach((ember) => ember.draw(ctx, state.mode === GAME_STATES.PLAYING));
     this._drawFadingTrails(ctx);
     this.energyPulses.forEach((pulse) => pulse.draw(ctx));
@@ -3318,6 +3819,14 @@ class Renderer {
     // Layered industrial grain elevator world
     this.scene.draw(ctx, state);
 
+    // Update canvas cursor when hovering interactive thermopiles
+    if (state.mode === GAME_STATES.PLAYING) {
+      const hoveringTp = this.scene.thermopiles.some((t) => t.isHovered);
+      this.canvas.style.cursor = hoveringTp ? "pointer" : "default";
+    } else {
+      this.canvas.style.cursor = "default";
+    }
+
     // Player character, interaction hints & HUD
     if (state.mode !== GAME_STATES.TITLE) {
       state.player.draw(ctx);
@@ -3338,8 +3847,8 @@ class Renderer {
       return;
     }
 
-    // Hide core prompt if player is directly interacting with a nearby Cooling Ember
-    if (this.scene.embers.some((e) => e.isPlayerNear)) {
+    // Hide core prompt if player is directly interacting with a nearby Cooling Ember or Thermopile
+    if (this.scene.embers.some((e) => e.isPlayerNear) || this.scene.thermopiles.some((t) => t.isPlayerNear)) {
       return;
     }
 
@@ -3352,7 +3861,7 @@ class Renderer {
     const status = this.scene.getEnergyStatus();
     const label =
       status.chargedArrays === status.totalArrays
-        ? "All Arrays Charged! Press [E] to Complete Level"
+        ? "All Thermopiles 100% Charged! Press [E] to Complete Level"
         : "Press [E] to Stabilize Core & Complete Level";
     const boxW = label.length * 7.2 + 28;
 
@@ -3365,7 +3874,7 @@ class Renderer {
     ctx.restore();
   }
 
-  /** Draws minimal foundational HUD elements including Cooling Ember & Array status. */
+  /** Draws minimal foundational HUD elements including individual Thermopile charge values. */
   _drawHUD(ctx, state) {
     if (state.mode === GAME_STATES.TITLE) {
       return;
@@ -3378,8 +3887,8 @@ class Renderer {
     ctx.strokeStyle = C.hudBorder;
     ctx.lineWidth = 1.5;
 
-    const panelWidth = 428;
-    const panelHeight = 76;
+    const panelWidth = 442;
+    const panelHeight = 84;
     ctx.fillRect(36, 20, panelWidth, panelHeight);
     ctx.strokeRect(36, 20, panelWidth, panelHeight);
 
@@ -3390,20 +3899,32 @@ class Renderer {
     ctx.fillStyle = C.textPrimary;
     ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
     ctx.fillText(
-      `Embers Ready: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays Charged: ${energy.chargedArrays}/${energy.totalArrays}   |   Temp: ${state.thermopileTemp.toFixed(1)}°C`,
+      `Embers: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays Charged: ${energy.chargedArrays}/${energy.totalArrays}   |   Temp: ${state.thermopileTemp.toFixed(1)}°C`,
       52,
-      67
+      66
     );
 
-    // Visual array charge pips along bottom edge of HUD bar
-    for (let i = 0; i < energy.totalArrays; i += 1) {
-      const charged = this.scene.thermopileArrays[i].isCharged;
-      ctx.fillStyle = charged ? C.energyBright : "#2e2723";
-      ctx.fillRect(52 + i * 26, 78, 20, 6);
+    // Individual thermopile charging percentages
+    this.scene.thermopiles.forEach((tp, idx) => {
+      const px = 52 + idx * 136;
+      const py = 77;
+      ctx.fillStyle = "#261f1b";
+      ctx.fillRect(px, py, 126, 16);
+      ctx.fillStyle =
+        tp.state === THERMOPILE_STATES.FULLY_CHARGED
+          ? C.energyHot
+          : tp.state === THERMOPILE_STATES.CHARGING
+            ? C.energyBright
+            : "#59483b";
+      ctx.fillRect(px + 1, py + 1, Math.max(0, 124 * (tp.displayCharge / 100)), 14);
       ctx.strokeStyle = C.metalOutline;
       ctx.lineWidth = 1;
-      ctx.strokeRect(52 + i * 26, 78, 20, 6);
-    }
+      ctx.strokeRect(px, py, 126, 16);
+
+      ctx.fillStyle = tp.chargePercent >= 50 ? "#120d0a" : C.textPrimary;
+      ctx.font = "700 10px Consolas, monospace";
+      ctx.fillText(`TP-${idx + 1}: ${tp.chargePercent}%`, px + 6, py + 12);
+    });
 
     ctx.restore();
   }
@@ -3756,6 +4277,7 @@ class Game {
     this.canvas = canvas;
     this.container = container;
     this.input = new InputManager();
+    this.input.attachCanvas(canvas);
     this.state = new GameState();
     this.audio = new AudioFeedback(() => this.state.settings);
     this.scene = new EnvironmentScene();
@@ -3871,13 +4393,14 @@ class Game {
       floorY: 608,
     };
 
-    // Keep atmospheric dust, embers, and energy pulses animated in title & playing modes
+    // Keep atmospheric dust, embers, thermopiles, and energy pulses animated
     if (this.state.mode !== GAME_STATES.PAUSED) {
       this.scene.update(
         dt,
         this.state.mode === GAME_STATES.PLAYING ? this.state.player : null,
         playBounds,
-        this.audio
+        this.audio,
+        this.input.pointer
       );
     }
 
@@ -3924,6 +4447,9 @@ class Game {
       this.audio
     );
 
+    // Mouse & keyboard Thermopile alignment adjustments
+    this.scene.handleThermopileControls(dt, this.input, this.state.player, this.audio);
+
     // Interactive [E]: Activate nearby Cooling Ember first, otherwise stabilize Central Core
     if (this.input.wasPressed("KeyE")) {
       const emberResult = this.scene.tryActivateNearbyEmber(this.state.player, this.audio);
@@ -3935,9 +4461,9 @@ class Game {
       }
     }
 
-    // Reflect charged arrays in Thermopile temperature readout
-    const energyStatus = this.scene.getEnergyStatus();
-    this.state.thermopileTemp = 305 + this.state.currentLevel * 7.2 + energyStatus.chargedArrays * 18.5;
+    // Reflect individual thermopile charges in Thermopile temperature readout
+    const totalChargePct = this.scene.thermopiles.reduce((sum, tp) => sum + tp.chargeValue, 0);
+    this.state.thermopileTemp = 305 + this.state.currentLevel * 7.2 + totalChargePct * 0.45;
   }
 
   /** Samples frames per second once every 0.5 seconds. */
