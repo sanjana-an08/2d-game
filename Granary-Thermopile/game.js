@@ -142,14 +142,13 @@ const LEVELS = Object.freeze([
   },
   {
     number: 6,
-    name: "Upper Clerestory",
-    difficulty: "Hard",
-    description: "Balance high-altitude catwalks beneath golden skylight beams.",
-    sector: "Sector 06 • Upper Clerestory",
-    spawn: { x: 640, y: 608 },
+    name: "THE THERMAL MAZE",
+    difficulty: "Moderate",
+    description: "Thermal conduit labyrinth: navigate around the central baffle pillar and cycling hoppers, charge arrays sequentially, and solve the 3-bounce vault puzzle.",
+    sector: "THE THERMAL MAZE • Moderate",
+    spawn: { x: 84, y: 608 },
     doors: [
-      { x: 478, y: 454, label: "WEST-06", requiredThermopiles: [0, 1] },
-      { x: 780, y: 446, label: "EAST-06", requiredThermopiles: [1, 2] },
+      { x: 1170, y: 608, label: "EXIT-06", requiredThermopiles: [0, 1, 2] },
     ],
   },
   {
@@ -1451,7 +1450,11 @@ const ReflectionUtils = {
         if (Math.hypot(sim.x - cx, sim.y - cy) <= sim.radius) {
           points.push({ x: sim.x, y: sim.y });
           hitThermopile = tp;
-          status = angledBounces >= 1 ? "valid" : "direct_invalid";
+          if (tp.sequenceLocked) {
+            status = "sequence_locked";
+          } else {
+            status = angledBounces >= 1 ? "valid" : "direct_invalid";
+          }
           return {
             points,
             reboundPoints,
@@ -2062,6 +2065,7 @@ class Thermopile {
     this.defaultAlignmentDeg = options.alignmentDeg ?? -90;
     this.interactRadius = options.interactRadius ?? 105;
     this.singleHitCharge = options.singleHitCharge ?? false;
+    this.prerequisiteIndex = options.prerequisiteIndex ?? null;
 
     this.reset();
   }
@@ -2070,6 +2074,7 @@ class Thermopile {
     this.chargeValue = 0; // Individual stored charge 0..100
     this.displayCharge = 0;
     this.state = THERMOPILE_STATES.INACTIVE;
+    this.sequenceLocked = this.prerequisiteIndex !== null;
     this.alignmentDeg = this.defaultAlignmentDeg;
     this.hitFlash = 0;
     this.rejectFlash = 0;
@@ -2118,6 +2123,18 @@ class Thermopile {
    * @returns {{accepted:boolean, reason:string, gain:number}}
    */
   receivePulse(pulse) {
+    // Sequential thermopile activation guard (when configured with a prerequisite array)
+    if (this.sequenceLocked && this.prerequisiteIndex !== null) {
+      this.rejectFlash = 1;
+      this.feedbackPopup = {
+        text: `STAGE LOCKED — CHARGE TP-${this.prerequisiteIndex + 1} FIRST!`,
+        color: "#ff947a",
+        timer: 1.6,
+        maxTimer: 1.6,
+      };
+      return { accepted: false, reason: "sequence_locked", gain: 0 };
+    }
+
     // IMPORTANT RULE: A direct pulse from a cooling ember must NEVER activate a thermopile!
     if (!pulse || pulse.angledReboundCount < 1) {
       this.rejectFlash = 1;
@@ -2310,19 +2327,21 @@ class Thermopile {
       ctx.strokeRect(this.x - 3, this.y - 3, this.width + 6, this.height + 6);
     }
 
-    // Completed vs incomplete indicator LED dome on top-right corner of housing
+    // Completed vs incomplete / sequence-locked indicator LED dome
     const isComplete = this.state === THERMOPILE_STATES.FULLY_CHARGED;
     const isCharging = this.state === THERMOPILE_STATES.CHARGING;
     DrawUtils.outlinedRect(ctx, this.right - 12, this.y + 3, 9, 9, C.metalDark, C.metalOutline, 1.2);
-    ctx.fillStyle = isComplete ? "#72c97a" : isCharging ? C.energyBright : "#e05d44";
+    ctx.fillStyle = this.sequenceLocked ? "#8d493c" : isComplete ? "#72c97a" : isCharging ? C.energyBright : "#e05d44";
     ctx.fillRect(this.right - 10, this.y + 5, 5, 5);
 
     // 5. Individual Charging Percentage & Complete/Incomplete State Pill above Thermopile
-    const badgeText = isComplete
-      ? `✓ COMPLETE ${this.chargePercent}%`
-      : isCharging
-        ? `○ CHARGING ${this.chargePercent}%`
-        : `○ INCOMPLETE ${this.chargePercent}%`;
+    const badgeText = this.sequenceLocked && this.prerequisiteIndex !== null
+      ? `🔒 NEED TP-${this.prerequisiteIndex + 1}`
+      : isComplete
+        ? `✓ COMPLETE ${this.chargePercent}%`
+        : isCharging
+          ? `○ CHARGING ${this.chargePercent}%`
+          : `○ INCOMPLETE ${this.chargePercent}%`;
     const badgeW = Math.max(92, badgeText.length * 6.3 + 16);
     const badgeY = this.y - 26;
 
@@ -2333,10 +2352,10 @@ class Thermopile {
       badgeW,
       19,
       C.hudBg,
-      isComplete ? "#72c97a" : isCharging ? C.energyBright : "#b85a47",
+      this.sequenceLocked ? "#8d493c" : isComplete ? "#72c97a" : isCharging ? C.energyBright : "#b85a47",
       1.5
     );
-    ctx.fillStyle = isComplete ? "#a8f0ae" : isCharging ? C.energyBright : "#ffb3a1";
+    ctx.fillStyle = this.sequenceLocked ? "#ffb3a1" : isComplete ? "#a8f0ae" : isCharging ? C.energyBright : "#ffb3a1";
     ctx.font = "700 10px Consolas, monospace";
     ctx.textAlign = "center";
     ctx.fillText(badgeText, cx, badgeY + 13);
@@ -4024,6 +4043,7 @@ class EnvironmentScene {
     this.level3Phase = 7;
     this.level4Phase = 10;
     this.level5Phase = 13;
+    this.level6Phase = 16;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.selectedBumperIndex = 1;
@@ -4036,6 +4056,7 @@ class EnvironmentScene {
     this.energySparks = [];
     this.worldHints = [];
     this.hoppers = [];
+    this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: 640, y: 608 };
     this.activePathPreview = null;
@@ -4056,7 +4077,9 @@ class EnvironmentScene {
     this.level3Phase = 0;
     this.level4Phase = 0;
     this.level5Phase = 0;
+    this.level6Phase = 0;
     this.hoppers = [];
+    this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: 640, y: 608 };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
@@ -4187,7 +4210,9 @@ class EnvironmentScene {
     this.level3Phase = 0;
     this.level4Phase = 0;
     this.level5Phase = 0;
+    this.level6Phase = 0;
     this.hoppers = [];
+    this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: 220, y: 608 };
     this.playBounds = { minX: 150, maxX: 1130, minY: 140, floorY: 608 };
@@ -4322,7 +4347,9 @@ class EnvironmentScene {
     this.level3Phase = 0;
     this.level4Phase = 0;
     this.level5Phase = 0;
+    this.level6Phase = 0;
     this.hoppers = [];
+    this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: 110, y: 608 };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
@@ -4510,7 +4537,9 @@ class EnvironmentScene {
     this.level3Phase = 7;
     this.level4Phase = 0;
     this.level5Phase = 0;
+    this.level6Phase = 0;
     this.hoppers = [];
+    this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: 105, y: 608 };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
@@ -4742,6 +4771,8 @@ class EnvironmentScene {
     this.level3Phase = 0;
     this.level4Phase = 10;
     this.level5Phase = 0;
+    this.level6Phase = 0;
+    this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: LEVELS[3].spawn.x, y: LEVELS[3].spawn.y };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
@@ -4939,6 +4970,8 @@ class EnvironmentScene {
     this.level3Phase = 0;
     this.level4Phase = 0;
     this.level5Phase = 13;
+    this.level6Phase = 0;
+    this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: LEVELS[4].spawn.x, y: LEVELS[4].spawn.y };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
@@ -5182,6 +5215,294 @@ class EnvironmentScene {
     return { solids, oneWayPlatforms, chutes, platformEdges };
   }
 
+  /**
+   * Builds Level 6 ("THE THERMAL MAZE"): a visually distinct copper-slate furnace
+   * maze with a central solid baffle pillar, 6 terraced platforms, 4 chutes,
+   * 6 copper pipes, 2 moving clogged hoppers, 3 Cooling Embers, 7 angled BumperWalls,
+   * 3 sequentially unlocked Thermopile arrays (TP-1 -> TP-2 -> final 3-bounce TP-3),
+   * and Phases 16-18.
+   */
+  _setupLevel6Maze() {
+    this.isTutorialRoom = false;
+    this.usesMainHall = false;
+    this.activeLevelNumber = 6;
+    this.tutorialPhase = 0;
+    this.level2Phase = 0;
+    this.level3Phase = 0;
+    this.level4Phase = 0;
+    this.level5Phase = 0;
+    this.level6Phase = 16;
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: LEVELS[5].spawn.x, y: LEVELS[5].spawn.y };
+    this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
+
+    this.silos = [
+      new GrainSilo({
+        x: 40,
+        y: 126,
+        width: 108,
+        height: 290,
+        grainLevel: 0.92,
+        hasHeaterBands: true,
+        label: "SILO-W",
+      }),
+      new GrainSilo({
+        x: 1122,
+        y: 126,
+        width: 116,
+        height: 290,
+        grainLevel: 0.85,
+        hasHeaterBands: true,
+        label: "SILO-E",
+      }),
+    ];
+
+    this.mazeDividers = [
+      { x: 618, y: 318, width: 32, height: 214, label: "CENTRAL THERMAL BAFFLE" },
+    ];
+
+    this.platforms = [
+      new TerracedPlatform({
+        x: 165,
+        y: 500,
+        width: 275,
+        deckHeight: 20,
+        supportHeight: 108,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 175,
+        y: 364,
+        width: 205,
+        deckHeight: 20,
+        supportHeight: 136,
+        style: "metal",
+      }),
+      new TerracedPlatform({
+        x: 410,
+        y: 276,
+        width: 190,
+        deckHeight: 20,
+        supportHeight: 224,
+        style: "wood",
+      }),
+      new TerracedPlatform({
+        x: 675,
+        y: 288,
+        width: 200,
+        deckHeight: 20,
+        supportHeight: 212,
+        style: "wood",
+      }),
+      new TerracedPlatform({
+        x: 845,
+        y: 412,
+        width: 235,
+        deckHeight: 20,
+        supportHeight: 196,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 880,
+        y: 526,
+        width: 215,
+        deckHeight: 20,
+        supportHeight: 82,
+        style: "metal",
+      }),
+    ];
+
+    this.chutes = [
+      new GrainChute({ x1: 140, y1: 240, x2: 230, y2: 354, width: 22, pourDrop: 0 }),
+      new GrainChute({ x1: 365, y1: 374, x2: 435, y2: 286, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 855, y1: 298, x2: 945, y2: 422, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 1128, y1: 416, x2: 1055, y2: 492, width: 22, pourDrop: 46 }),
+    ];
+
+    this.conveyors = [
+      new ConveyorSystem({ x: 245, y: 562, width: 195, height: 18, legHeight: 46, direction: 1, speed: 48 }),
+      new ConveyorSystem({ x: 685, y: 552, width: 210, height: 18, legHeight: 56, direction: -1, speed: 50 }),
+    ];
+
+    this.pipes = [
+      new EnergyPipe([[405, 496], [405, 584], [1170, 584], [1170, 590]], { width: 10, phaseOffset: 0.2 }),
+      new EnergyPipe([[942, 520], [942, 570], [1156, 570], [1156, 590]], { width: 10, phaseOffset: 1.1 }),
+      new EnergyPipe([[732, 384], [732, 558], [1142, 558], [1142, 590]], { width: 10, phaseOffset: 2.0 }),
+      new EnergyPipe([[148, 200], [490, 200], [490, 148]], { width: 10, phaseOffset: 2.6 }),
+      new EnergyPipe([[634, 152], [634, 318]], { width: 12, phaseOffset: 0.7 }),
+      new EnergyPipe([[960, 178], [1122, 178]], { width: 10, phaseOffset: 1.7 }),
+    ];
+
+    this.sackClusters = [
+      new GrainSackCluster({ x: 205, y: 500, count: 2, hasCrate: true }),
+      new GrainSackCluster({ x: 425, y: 276, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 960, y: 412, count: 2, hasCrate: true }),
+      new GrainSackCluster({ x: 165, y: 608, count: 2, hasCrate: false }),
+    ];
+
+    this.colliders = this._buildLevel6Colliders();
+
+    this.hoppers = [
+      new CloggedHopper({
+        x: 520,
+        y: 608,
+        width: 52,
+        height: 42,
+        patrolMinX: 520,
+        patrolMaxX: 735,
+        dwellDuration: 0.85,
+        warningDuration: 0.75,
+        moveDuration: 1.35,
+        startDir: 1,
+        label: "Maze Underpass Hopper",
+      }),
+      new CloggedHopper({
+        x: 870,
+        y: 412,
+        width: 52,
+        height: 44,
+        patrolMinX: 870,
+        patrolMaxX: 985,
+        dwellDuration: 0.9,
+        warningDuration: 0.75,
+        moveDuration: 1.2,
+        startDir: 1,
+        label: "East Maze Hopper",
+      }),
+    ];
+
+    this.embers = [
+      new CoolingEmber({ x: 225, y: 364, label: "West Alcove Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 845, y: 288, label: "Bridge Maze Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 715, y: 552, label: "Conveyor Vault Ember", aimY: -0.68 }),
+    ];
+
+    // 7 rotatable bumpers forming 3 sequential multi-bounce puzzle circuits
+    this.bumperWalls = [
+      new BumperWall({ cx: 365, cy: 198, width: 122, height: 18, angleDeg: -26, label: "West Manifold Bumper" }),
+      new BumperWall({ cx: 562, cy: 246, width: 118, height: 18, angleDeg: 16, label: "Baffle Top Bumper" }),
+      new BumperWall({ cx: 945, cy: 158, width: 120, height: 18, angleDeg: 22, label: "Upper Vault Bumper" }),
+      new BumperWall({ cx: 1062, cy: 204, width: 112, height: 18, angleDeg: -12, label: "East Manifold Bumper" }),
+      new BumperWall({ cx: 870, cy: 378, width: 120, height: 18, angleDeg: -46, label: "Final Vault Bumper A" }),
+      new BumperWall({ cx: 1062, cy: 376, width: 112, height: 18, angleDeg: -38, label: "Final Vault Bumper B" }),
+      new BumperWall({ cx: 755, cy: 228, width: 122, height: 18, angleDeg: 18, label: "Final Maze Deflector C" }),
+    ];
+
+    // Sequential Thermopiles: TP-1 -> TP-2 -> Final 3-bounce TP-3 -> EXIT-06
+    this.thermopiles = [
+      new Thermopile({
+        cx: 405,
+        cy: 470,
+        label: "Stage 1 Intake Array",
+        alignmentDeg: -57,
+        singleHitCharge: false,
+      }),
+      new Thermopile({
+        cx: 942,
+        cy: 496,
+        label: "Stage 2 Lower Array",
+        alignmentDeg: -111,
+        singleHitCharge: false,
+        prerequisiteIndex: 0,
+      }),
+      new Thermopile({
+        cx: 732,
+        cy: 358,
+        label: "Stage 3 Final Vault Array",
+        alignmentDeg: -79,
+        singleHitCharge: false,
+        prerequisiteIndex: 1,
+      }),
+    ];
+
+    const level6Cfg = LEVELS[5];
+    this.auxiliaryDoors = level6Cfg.doors.map((d) => new AuxiliaryDoor(d));
+    this.selectedBumperIndex = 0;
+    this.resetEnergyMechanics();
+  }
+
+  /** Builds colliders for Level 6 ("THE THERMAL MAZE"). */
+  _buildLevel6Colliders() {
+    const solids = [
+      CollisionUtils.createRect(0, 608, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "ground",
+        label: "Maze Furnace Floor",
+      }),
+      CollisionUtils.createRect(0, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "West Wall",
+      }),
+      CollisionUtils.createRect(CONFIG.LOGICAL_WIDTH - 26, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "East Wall",
+      }),
+      CollisionUtils.createRect(0, 0, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "wall",
+        label: "Ceiling Truss",
+      }),
+      CollisionUtils.createRect(40, 112, 108, 304, {
+        kind: "wall",
+        label: "Silo-W Wall",
+      }),
+      CollisionUtils.createRect(1122, 112, 116, 304, {
+        kind: "wall",
+        label: "Silo-E Wall",
+      }),
+      CollisionUtils.createRect(618, 318, 32, 214, {
+        kind: "wall",
+        label: "Central Thermal Baffle",
+      }),
+    ];
+
+    const terraces = this.platforms.map((p, idx) =>
+      CollisionUtils.createRect(p.x, p.y, p.width, p.deckHeight, {
+        kind: "terrace",
+        label: [
+          "West Lower Deck",
+          "West Upper Alcove",
+          "Upper West Bridge",
+          "Upper East Bridge",
+          "East Mid Terrace",
+          "East Lower Alcove",
+        ][idx] || `Terrace ${idx + 1}`,
+      })
+    );
+
+    const elevated = [
+      CollisionUtils.createRect(245, 562, 195, 18, {
+        kind: "elevated",
+        label: "West Conveyor",
+      }),
+      CollisionUtils.createRect(685, 552, 210, 18, {
+        kind: "elevated",
+        label: "East Underpass Conveyor",
+      }),
+    ];
+
+    const oneWayPlatforms = [...terraces, ...elevated];
+    const chutes = [
+      CollisionUtils.createSlope(148, 240, 230, 354, {
+        kind: "chute",
+        label: "West Silo Feed Chute",
+      }),
+      CollisionUtils.createSlope(365, 364, 435, 276, {
+        kind: "chute",
+        label: "West Alcove Ascent Chute",
+      }),
+      CollisionUtils.createSlope(855, 288, 945, 412, {
+        kind: "chute",
+        label: "East Descent Chute",
+      }),
+    ];
+
+    const platformEdges = oneWayPlatforms.flatMap((p) => [
+      { x: p.left, y: p.top, side: "left", label: p.label },
+      { x: p.right, y: p.top, side: "right", label: p.label },
+    ]);
+
+    return { solids, oneWayPlatforms, chutes, platformEdges };
+  }
+
   /** Configures per-level geometry, energy objects, and AuxiliaryDoors. */
   configureLevel(levelNumber) {
     if (levelNumber === 1) {
@@ -5194,7 +5515,9 @@ class EnvironmentScene {
       this._setupLevel4Hazard();
     } else if (levelNumber === 5) {
       this._setupLevel5Machinery();
-    } else if (levelNumber >= 6) {
+    } else if (levelNumber === 6) {
+      this._setupLevel6Maze();
+    } else if (levelNumber >= 7) {
       this._setupMainElevatorHall(levelNumber);
     } else {
       this._setupMainElevatorHall(0);
@@ -5272,6 +5595,17 @@ class EnvironmentScene {
       }
       if (this.level5Phase === 13 && (player.y <= 470 || this.embers.some((e) => e.isPlayerNear))) {
         this.level5Phase = 14;
+      }
+      return;
+    }
+
+    if (this.activeLevelNumber === 6) {
+      const tp1Done = this.thermopiles[0] && this.thermopiles[0].isCharged;
+      const tp2Done = this.thermopiles[1] && this.thermopiles[1].isCharged;
+      if ((door && door.unlocked) || tp2Done) {
+        this.level6Phase = 18;
+      } else if (tp1Done) {
+        this.level6Phase = 17;
       }
     }
   }
@@ -5397,6 +5731,32 @@ class EnvironmentScene {
       return {
         tag: "PHASE 15 • MULTI-POINT THERMOPILE ACTIVATION",
         text: "Charge ALL 3 Thermopiles (TP-1, TP-2 & TP-3) to 100% COMPLETE to unlock EXIT-05!",
+      };
+    }
+
+    if (this.activeLevelNumber === 6) {
+      const door = this.auxiliaryDoors[0];
+      if (this.level6Phase === 16) {
+        return {
+          tag: "PHASE 16 • COMPLEX BUMPER ARRANGEMENTS",
+          text: "Sequential Stage 1: Align upper-west bumpers & fire West Alcove Ember ([E]) to charge TP-1!",
+        };
+      }
+      if (this.level6Phase === 17) {
+        return {
+          tag: "PHASE 17 • MULTIPLE COOLING EMBERS",
+          text: "TP-1 COMPLETE! Ignite Bridge Ember ([E]) across upper vault bumpers to unlock & charge Stage 2 TP-2!",
+        };
+      }
+      if (door && door.unlocked) {
+        return {
+          tag: "PHASE 18 • PRECISION DOOR UNLOCKED",
+          text: "Final 3-bounce Thermal Maze puzzle solved! Cross past the underpass hopper into EXIT-06!",
+        };
+      }
+      return {
+        tag: "PHASE 18 • PRECISION DOOR UNLOCKING",
+        text: "Final Energy Puzzle unlocked! Route Conveyor Ember through all 3 East Maze bumpers into TP-3 to open EXIT-06!",
       };
     }
 
@@ -5758,7 +6118,12 @@ class EnvironmentScene {
     // Update cooling embers, angled bumper walls, thermopiles, auxiliary doors, pulses & sparks
     this.embers.forEach((ember) => ember.update(dt, player));
     this.bumperWalls.forEach((bumper) => bumper.update(dt, pointer));
-    this.thermopiles.forEach((tp) => tp.update(dt, player, pointer));
+    this.thermopiles.forEach((tp) => {
+      tp.sequenceLocked =
+        tp.prerequisiteIndex !== null &&
+        (!this.thermopiles[tp.prerequisiteIndex] || !this.thermopiles[tp.prerequisiteIndex].isCharged);
+      tp.update(dt, player, pointer);
+    });
     this.hoppers.forEach((hopper) => {
       hopper.update(dt, player);
       if (player && player.invulnTimer <= 0 && hopper.checkCollision(player)) {
@@ -5945,6 +6310,17 @@ class EnvironmentScene {
       ctx.font = "700 10px Consolas, monospace";
       ctx.textAlign = "center";
       ctx.fillText(msg, end.x, ty + 13);
+    } else if (preview.status === "sequence_locked") {
+      const reqIdx = preview.hitThermopile ? preview.hitThermopile.prerequisiteIndex + 1 : 1;
+      const msg = `SEQUENCE LOCKED — CHARGE TP-${reqIdx} FIRST`;
+      const w = msg.length * 6.3 + 16;
+      const hx = Math.max(w * 0.5 + 32, Math.min(CONFIG.LOGICAL_WIDTH - w * 0.5 - 32, end.x));
+      const hy = Math.max(122, Math.min(550, end.y - 34));
+      DrawUtils.outlinedRect(ctx, hx - w * 0.5, hy, w, 19, CONFIG.COLORS.hudBg, "#ff6b52", 1.3);
+      ctx.fillStyle = "#ff9c88";
+      ctx.font = "700 10px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(msg, hx, hy + 13);
     } else if (preview.status === "hopper_blocked") {
       const msg = "WAIT FOR HOPPER CLEARANCE";
       const w = msg.length * 6.3 + 16;
@@ -6032,37 +6408,53 @@ class EnvironmentScene {
     ctx.restore();
   }
 
-  /** Layer 0: Warm industrial hall walls, roof trusses & golden skylights. */
+  /** Layer 0: Warm industrial hall walls, roof trusses & golden skylights (custom furnace-slate theme on Level 6). */
   _drawBackdropAndSkylights(ctx, time, pxOffset) {
     const C = CONFIG.COLORS;
     const W = CONFIG.LOGICAL_WIDTH;
     const H = CONFIG.LOGICAL_HEIGHT;
 
+    const isThermalMaze = this.activeLevelNumber === 6;
     const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
-    skyGrad.addColorStop(0, C.skyTop);
-    skyGrad.addColorStop(0.55, C.skyMid);
-    skyGrad.addColorStop(1, C.skyHorizon);
+    if (isThermalMaze) {
+      skyGrad.addColorStop(0, "#121824");
+      skyGrad.addColorStop(0.52, "#1f222e");
+      skyGrad.addColorStop(1, "#3b231b");
+    } else {
+      skyGrad.addColorStop(0, C.skyTop);
+      skyGrad.addColorStop(0.55, C.skyMid);
+      skyGrad.addColorStop(1, C.skyHorizon);
+    }
     ctx.fillStyle = skyGrad;
     ctx.fillRect(0, 0, W, H);
 
     ctx.save();
     ctx.translate(pxOffset, 0);
 
-    // Upper clerestory glowing amber windows
-    const windowXs = [190, 440, 740, 990];
+    // Upper clerestory skylights (arched amber furnace bays on Level 6)
+    const windowXs = isThermalMaze ? [110, 345, 580, 815, 1050] : [190, 440, 740, 990];
     windowXs.forEach((wx) => {
-      DrawUtils.outlinedRect(ctx, wx, 24, 118, 62, "#f3c556", C.metalOutline, 3);
-      ctx.fillStyle = "rgba(255, 240, 186, 0.72)";
-      ctx.fillRect(wx + 6, 30, 106, 50);
+      if (isThermalMaze) {
+        DrawUtils.outlinedRect(ctx, wx, 26, 94, 58, "#d97a34", C.metalOutline, 2.8);
+        ctx.fillStyle = "rgba(255, 198, 122, 0.56)";
+        ctx.fillRect(wx + 6, 32, 82, 46);
+        ctx.fillStyle = C.metalDark;
+        ctx.fillRect(wx + 45, 26, 4, 58);
+        ctx.fillRect(wx, 53, 94, 4);
+      } else {
+        DrawUtils.outlinedRect(ctx, wx, 24, 118, 62, "#f3c556", C.metalOutline, 3);
+        ctx.fillStyle = "rgba(255, 240, 186, 0.72)";
+        ctx.fillRect(wx + 6, 30, 106, 50);
 
-      // Mullion grid inside window
-      ctx.fillStyle = C.metalDark;
-      ctx.fillRect(wx + 57, 24, 4, 62);
-      ctx.fillRect(wx, 53, 118, 4);
+        // Mullion grid inside window
+        ctx.fillStyle = C.metalDark;
+        ctx.fillRect(wx + 57, 24, 4, 62);
+        ctx.fillRect(wx, 53, 118, 4);
+      }
     });
 
     // Overhead pitched steel roof trusses
-    ctx.strokeStyle = C.metalOutline;
+    ctx.strokeStyle = isThermalMaze ? "#282e3d" : C.metalOutline;
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(-40, 108);
@@ -6076,12 +6468,12 @@ class EnvironmentScene {
     }
     ctx.stroke();
 
-    // Diagonal golden sunbeams pouring from skylights
+    // Diagonal sunbeams / copper furnace shafts
     const shimmer = 0.015 * Math.sin(time * 0.9);
-    DrawUtils.lightShaft(ctx, 195, 108, 330, 210, 86, 620, 0.13 + shimmer);
-    DrawUtils.lightShaft(ctx, 445, 108, 560, 220, 86, 620, 0.16 + shimmer);
-    DrawUtils.lightShaft(ctx, 745, 108, 650, 220, 86, 620, 0.14 - shimmer);
-    DrawUtils.lightShaft(ctx, 995, 108, 880, 200, 86, 620, 0.11 + shimmer);
+    DrawUtils.lightShaft(ctx, 195, 108, 330, 210, 86, 620, (isThermalMaze ? 0.09 : 0.13) + shimmer);
+    DrawUtils.lightShaft(ctx, 445, 108, 560, 220, 86, 620, (isThermalMaze ? 0.11 : 0.16) + shimmer);
+    DrawUtils.lightShaft(ctx, 745, 108, 650, 220, 86, 620, (isThermalMaze ? 0.1 : 0.14) - shimmer);
+    DrawUtils.lightShaft(ctx, 995, 108, 880, 200, 86, 620, (isThermalMaze ? 0.08 : 0.11) + shimmer);
 
     ctx.restore();
   }
@@ -6092,18 +6484,30 @@ class EnvironmentScene {
     ctx.save();
     ctx.translate(pxOffset, 0);
 
-    ctx.fillStyle = C.farSilhouette;
-    // Tall background grain elevator towers & bridge
-    ctx.fillRect(280, 130, 74, 470);
-    ctx.fillRect(380, 175, 92, 425);
-    ctx.fillRect(830, 150, 84, 450);
-    ctx.fillRect(940, 190, 68, 410);
-    ctx.fillRect(260, 150, 760, 24);
+    if (this.activeLevelNumber === 6) {
+      // Twin horizontal manifold boilers & furnace ducts for Level 6
+      ctx.fillStyle = "#191e2b";
+      ctx.fillRect(210, 175, 860, 32);
+      ctx.fillRect(320, 128, 120, 472);
+      ctx.fillRect(840, 128, 120, 472);
+      ctx.fillRect(500, 260, 280, 340);
+      [380, 900].forEach((tx, idx) => {
+        DrawUtils.gear(ctx, tx, 152, 26, 14, 10, time * 0.65 + idx, "#202738", "#191e2b", "#10141c");
+      });
+    } else {
+      ctx.fillStyle = C.farSilhouette;
+      // Tall background grain elevator towers & bridge
+      ctx.fillRect(280, 130, 74, 470);
+      ctx.fillRect(380, 175, 92, 425);
+      ctx.fillRect(830, 150, 84, 450);
+      ctx.fillRect(940, 190, 68, 410);
+      ctx.fillRect(260, 150, 760, 24);
 
-    // Distant rotating rooftop ventilator turbines
-    [317, 872].forEach((tx, idx) => {
-      DrawUtils.gear(ctx, tx, 118, 22, 12, 8, time * 0.5 + idx, "#261c1a", C.farSilhouette, "#120d0d");
-    });
+      // Distant rotating rooftop ventilator turbines
+      [317, 872].forEach((tx, idx) => {
+        DrawUtils.gear(ctx, tx, 118, 22, 12, 8, time * 0.5 + idx, "#261c1a", C.farSilhouette, "#120d0d");
+      });
+    }
 
     ctx.restore();
   }
@@ -6116,25 +6520,37 @@ class EnvironmentScene {
 
     // Midground interlocking gears & bucket elevator (omitted in calm Tutorial Room)
     if (!this.isTutorialRoom) {
-      DrawUtils.gear(ctx, 420, 240, 56, 36, 14, time * 0.45, C.metalDark, C.midSilhouette);
-      DrawUtils.gear(ctx, 498, 286, 38, 22, 10, -time * 0.63 + 0.25, C.metalDark, C.midSilhouette);
+      if (this.activeLevelNumber === 6) {
+        // Distinct Level 6 Thermal Maze heat-exchanger drums & dual copper valve flywheels
+        DrawUtils.gear(ctx, 290, 246, 48, 28, 12, time * 0.55, "#2a3140", "#1b202b");
+        DrawUtils.gear(ctx, 990, 236, 48, 28, 12, -time * 0.55, "#2a3140", "#1b202b");
+        DrawUtils.outlinedRect(ctx, 435, 396, 98, 54, "#242836", C.metalOutline, 2, "#394154");
+        DrawUtils.outlinedRect(ctx, 735, 404, 98, 54, "#242836", C.metalOutline, 2, "#394154");
+        // Glowing copper manifold pressure meters on background drums
+        ctx.fillStyle = "rgba(255, 146, 56, 0.55)";
+        ctx.fillRect(452, 414, 64, 8);
+        ctx.fillRect(752, 422, 64, 8);
+      } else {
+        DrawUtils.gear(ctx, 420, 240, 56, 36, 14, time * 0.45, C.metalDark, C.midSilhouette);
+        DrawUtils.gear(ctx, 498, 286, 38, 22, 10, -time * 0.63 + 0.25, C.metalDark, C.midSilhouette);
 
-      DrawUtils.gear(ctx, 855, 228, 52, 32, 12, -time * 0.42, C.metalDark, C.midSilhouette);
-      DrawUtils.gear(ctx, 784, 274, 34, 20, 10, time * 0.65, C.metalDark, C.midSilhouette);
+        DrawUtils.gear(ctx, 855, 228, 52, 32, 12, -time * 0.42, C.metalDark, C.midSilhouette);
+        DrawUtils.gear(ctx, 784, 274, 34, 20, 10, time * 0.65, C.metalDark, C.midSilhouette);
 
-      // Midground vertical bucket-elevator shaft behind central thermopile
-      DrawUtils.outlinedRect(ctx, 568, 110, 144, 498, "#1b1615", C.metalOutline, 2);
-      ctx.fillStyle = "#261f1d";
-      ctx.fillRect(584, 118, 112, 480);
+        // Midground vertical bucket-elevator shaft behind central thermopile
+        DrawUtils.outlinedRect(ctx, 568, 110, 144, 498, "#1b1615", C.metalOutline, 2);
+        ctx.fillStyle = "#261f1d";
+        ctx.fillRect(584, 118, 112, 480);
 
-      // Moving bucket elevator cups inside central shaft
-      ctx.fillStyle = C.metalMid;
-      for (let i = 0; i < 6; i += 1) {
-        const by = 140 + ((i * 75 + time * 42) % 440);
-        ctx.fillRect(592, by, 18, 10);
-        ctx.fillStyle = C.grainMid;
-        ctx.fillRect(594, by - 3, 14, 4);
+        // Moving bucket elevator cups inside central shaft
         ctx.fillStyle = C.metalMid;
+        for (let i = 0; i < 6; i += 1) {
+          const by = 140 + ((i * 75 + time * 42) % 440);
+          ctx.fillRect(592, by, 18, 10);
+          ctx.fillStyle = C.grainMid;
+          ctx.fillRect(594, by - 3, 14, 4);
+          ctx.fillStyle = C.metalMid;
+        }
       }
     }
 
@@ -6148,6 +6564,16 @@ class EnvironmentScene {
 
     // Primary silos
     this.silos.forEach((silo) => silo.draw(ctx, time));
+
+    // Solid internal maze baffle dividers (Level 6)
+    if (this.mazeDividers && this.mazeDividers.length > 0) {
+      this.mazeDividers.forEach((div) => {
+        DrawUtils.rivetedPlate(ctx, div.x, div.y, div.width, div.height, "#2a313f", "#455166", CONFIG.COLORS.metalOutline, 24);
+        ctx.fillStyle = CONFIG.COLORS.energyBright;
+        ctx.fillRect(div.x + 5, div.y + 8, div.width - 10, 4);
+        ctx.fillRect(div.x + 5, div.y + div.height - 12, div.width - 10, 4);
+      });
+    }
 
     if (this.isTutorialRoom) {
       // Clean tutorial room framing walls & overhead lintel
@@ -6481,8 +6907,10 @@ class Renderer {
 
       ctx.fillStyle = isComplete || tp.chargePercent >= 50 ? "#120d0a" : C.textPrimary;
       ctx.font = "700 10px Consolas, monospace";
-      const statusIcon = isComplete ? "✓" : "○";
-      ctx.fillText(`TP-${idx + 1}: ${tp.chargePercent}% ${statusIcon}`, px + 6, py + 12);
+      const labelTxt = tp.sequenceLocked && tp.prerequisiteIndex !== null
+        ? `TP-${idx + 1}: 🔒TP-${tp.prerequisiteIndex + 1}`
+        : `TP-${idx + 1}: ${tp.chargePercent}% ${isComplete ? "✓" : "○"}`;
+      ctx.fillText(labelTxt, px + 6, py + 12);
 
       // Right-hand status indicator dot (green complete vs red-orange incomplete)
       ctx.fillStyle = isComplete ? "#235c2a" : isCharging ? C.energyHot : "#e05d44";
