@@ -52,7 +52,10 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
   - Top HUD module sits inside the `y = 8..102` ceiling truss zone (`minY = 112`) and bottom objective banner inside `y = 656..704` (`floorY = 608`) so no gameplay object is ever covered.
   - Displays current level & 7-sector progress pips, current gameplay phase (`1–20`), live player score with floating score popups, animated energy collected progress bar (`kJ` & `%`), individual thermopile percentages & activation state LEDs (`IDLE`, `CHG⚡`, `ON ✓`, `WAIT`), player lives (`3/3` with Out-of-Lives retry modal), level completion status badge, and clickable **Pause (`P`)** / **Restart (`R`)** buttons.
   - Level completion screen awards rank stars (`★`), score reward breakdown, and sector reward badges persisted alongside unlocked levels & best scores in `localStorage`.
-- **Settings & Audio**: Adjustable master volume, UI/movement sound effects (`AudioFeedback`), atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset.
+- **Audio, Animations & Game States**:
+  - Procedural Web Audio soundtrack & full SFX suite (walking footsteps, jump, land, ember ignition, bumper rebounds, thermopile charge/activation, hopper warning/movement, door unlock, hazard damage, and level/grand-victory fanfares) with independent **Background Music** and **Sound Effects** toggles in Settings.
+  - Polished visual animations (ember shimmer glow, energy pulse trails, dual-ring bumper reflection bursts, orbiting thermopile charge plasma arcs, doorway portal shimmer, rolling hopper wheels, explorer locomotion dust, and smooth screen transition wipes) across all 7 game states (Main Menu, Level Selection, Playing, Paused, Level Completed, Game Over, and Final Victory).
+- **Settings & Persistence**: Adjustable master volume, background music toggle, sound effects toggle, atmospheric dust/sparks toggle, debug telemetry toggle, and progress reset, persisted in `localStorage`.
 
 ## Controls
 

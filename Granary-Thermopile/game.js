@@ -79,10 +79,13 @@ const CONFIG = Object.freeze({
 
 const GAME_STATES = Object.freeze({
   TITLE: "title",
+  MAIN_MENU: "main_menu",
+  LEVEL_SELECTION: "level_selection",
   PLAYING: "playing",
   PAUSED: "paused",
   LEVEL_COMPLETE: "level_complete",
   GAME_OVER: "gameover",
+  FINAL_VICTORY: "final_victory",
 });
 
 const LEVELS = Object.freeze([
@@ -1661,8 +1664,8 @@ const ReflectionUtils = {
     let hitThermopile = null;
     let status = "miss";
 
-    const stepDt = 0.008;
-    const maxSteps = 320;
+    const stepDt = 1 / 240;
+    const maxSteps = 615;
 
     for (let i = 0; i < maxSteps; i += 1) {
       const prevX = sim.x;
@@ -1839,6 +1842,10 @@ class CoolingEmber {
   }
 
   get orbY() {
+    return this.y + this.orbOffsetY;
+  }
+
+  get visualOrbY() {
     return this.y + this.orbOffsetY + Math.sin(this.phase) * 3.2;
   }
 
@@ -1955,7 +1962,7 @@ class CoolingEmber {
   draw(ctx, showInteractPrompt = false) {
     const C = CONFIG.COLORS;
     const ox = this.orbX;
-    const oy = this.orbY;
+    const oy = this.visualOrbY;
     const pulse = 0.75 + 0.25 * Math.sin(this.phase * 1.4);
 
     ctx.save();
@@ -3554,6 +3561,17 @@ class GameState {
 
   get activeScore() {
     return this.totalScore + this.liveScore;
+  }
+
+  /** Canonical 7-state identifier across Main Menu, Level Selection, Playing, Paused, Level Completed, Game Over, Final Victory. */
+  get gameState() {
+    if (this.mode === GAME_STATES.TITLE) {
+      return this.menuScreen === "levels" ? GAME_STATES.LEVEL_SELECTION : GAME_STATES.MAIN_MENU;
+    }
+    if (this.mode === GAME_STATES.LEVEL_COMPLETE && this.currentLevel >= LEVELS.length) {
+      return GAME_STATES.FINAL_VICTORY;
+    }
+    return this.mode;
   }
 
   /** Marks the given level completed, records best score/stars/rewards, and unlocks the next sequential level. */
@@ -8118,15 +8136,25 @@ class MenuController {
 
     this.volumeSlider = document.getElementById("setting-volume");
     this.volumeValue = document.getElementById("setting-volume-value");
+    this.musicToggle = document.getElementById("setting-music");
     this.sfxToggle = document.getElementById("setting-sfx");
     this.particlesToggle = document.getElementById("setting-particles");
     this.telemetryToggle = document.getElementById("setting-telemetry");
     this.resetStatus = document.getElementById("reset-progress-status");
+    this.transitionOverlay = document.getElementById("screen-transition");
 
     this._bindEvents();
     this.syncSettingsUI();
     this.renderLevelCards();
     this.sync();
+  }
+
+  /** Plays a crisp, non-blocking screen fade/glow wipe on major transitions. */
+  triggerScreenTransition() {
+    if (!this.transitionOverlay) return;
+    this.transitionOverlay.classList.remove("is-active");
+    void this.transitionOverlay.offsetWidth;
+    this.transitionOverlay.classList.add("is-active");
   }
 
   _bindEvents() {
@@ -8212,7 +8240,7 @@ class MenuController {
     });
     document.getElementById("btn-restart-level").addEventListener("click", () => {
       this.audio.playStart();
-      this.game.startLevel(this.game.state.currentLevel);
+      this.game.restartCurrentLevel();
     });
     document.getElementById("btn-pause-levels").addEventListener("click", () => {
       this.audio.playClick();
@@ -8244,6 +8272,17 @@ class MenuController {
       this.game.state.saveSettings();
       this.syncSettingsUI();
     });
+
+    if (this.musicToggle) {
+      this.musicToggle.addEventListener("click", () => {
+        this.audio.markUserGesture();
+        this.game.state.settings.musicEnabled = !this.game.state.settings.musicEnabled;
+        this.game.state.saveSettings();
+        this.syncSettingsUI();
+        this.audio.playClick();
+        this.audio.updateMusic(0.016, this.game.state);
+      });
+    }
 
     this.sfxToggle.addEventListener("click", () => {
       this.game.state.settings.sfxEnabled = !this.game.state.settings.sfxEnabled;
@@ -8287,6 +8326,7 @@ class MenuController {
     if (screenName === "levels") {
       this.renderLevelCards();
     }
+    this.triggerScreenTransition();
     this.sync();
   }
 
@@ -8365,6 +8405,9 @@ class MenuController {
     this.volumeSlider.value = String(s.volume);
     this.volumeValue.textContent = `${s.volume}%`;
 
+    if (this.musicToggle) {
+      this._setToggleButton(this.musicToggle, s.musicEnabled !== false);
+    }
     this._setToggleButton(this.sfxToggle, s.sfxEnabled);
     this._setToggleButton(this.particlesToggle, s.ambientParticles);
     this._setToggleButton(this.telemetryToggle, this.game.state.showDebug);
@@ -8498,7 +8541,10 @@ class Game {
     this._fpsFrames = 0;
 
     this._onResize = () => this.renderer.resize();
+    this._onUserGesture = () => this.audio.markUserGesture();
     window.addEventListener("resize", this._onResize);
+    window.addEventListener("pointerdown", this._onUserGesture, { passive: true });
+    window.addEventListener("keydown", this._onUserGesture, { passive: true });
   }
 
   /** Starts a specific unlocked level (1..7). */
@@ -8506,9 +8552,11 @@ class Game {
     if (levelNumber > this.state.unlockedLevel) {
       return;
     }
+    this.audio.markUserGesture();
     this.state.setLevel(levelNumber);
     this.scene.configureLevel(levelNumber);
     this.state.mode = GAME_STATES.PLAYING;
+    this.menu.triggerScreenTransition();
     this.menu.sync();
   }
 
@@ -8560,20 +8608,20 @@ class Game {
     };
 
     const newlyUnlocked = this.state.completeLevel(completed, earnedScore, stars, rewardBadge);
+    const isGrandFinale = completed >= LEVELS.length;
 
     if (newlyUnlocked) {
       this.state.lastUnlockMessage = `+${earnedScore.toLocaleString()} pts • Level ${newlyUnlocked} (${LEVELS[newlyUnlocked - 1].name}) Unlocked & Saved!`;
-      this.audio.playUnlock();
-    } else if (completed >= LEVELS.length) {
+    } else if (isGrandFinale) {
       this.state.lastUnlockMessage = `Harvest Mastery Achieved (+${earnedScore.toLocaleString()} pts)! All ${this.state.completedLevels.size}/${LEVELS.length} granary levels conquered — the harvest power core shines forever!`;
-      this.audio.playUnlock();
     } else {
       this.state.lastUnlockMessage = `Sector ${completed} Re-stabilized (+${earnedScore.toLocaleString()} pts).`;
-      this.audio.playStart();
     }
 
+    this.audio.playLevelComplete(isGrandFinale);
     this.state.mode = GAME_STATES.LEVEL_COMPLETE;
     this.menu.renderLevelCards();
+    this.menu.triggerScreenTransition();
     this.menu.sync();
   }
 
@@ -8585,6 +8633,7 @@ class Game {
     if (screenName === "levels") {
       this.menu.renderLevelCards();
     }
+    this.menu.triggerScreenTransition();
     this.menu.sync();
   }
 
@@ -8618,6 +8667,8 @@ class Game {
       this._rafId = null;
     }
     window.removeEventListener("resize", this._onResize);
+    window.removeEventListener("pointerdown", this._onUserGesture);
+    window.removeEventListener("keydown", this._onUserGesture);
     this.input.destroy();
   }
 
@@ -8628,6 +8679,7 @@ class Game {
   update(dt) {
     this.state.elapsedTime += dt;
     this.state.frameCount += 1;
+    this.audio.updateMusic(dt, this.state);
 
     const playBounds = this.scene.playBounds || {
       minX: 26,
