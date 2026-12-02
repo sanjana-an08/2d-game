@@ -823,3 +823,36 @@ kbd {
 .modal-actions .menu-btn {
   justify-content: center;
 }
+
+.victory-stats {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-family: Consolas, monospace;
+  font-size: clamp(10.5px, 0.98vw, 12.5px);
+  font-weight: 700;
+  color: #ffe39c;
+  background: rgba(243, 197, 86, 0.1);
+  border: 1px solid rgba(243, 197, 86, 0.3);
+}
+
+.panel-card.is-grand-victory {
+  width: min(92%, 490px);
+  border-color: rgba(255, 224, 130, 0.85);
+  background: linear-gradient(180deg, rgba(46, 28, 18, 0.96) 0%, rgba(18, 12, 10, 0.98) 100%);
+  box-shadow:
+    0 20px 54px rgba(0, 0, 0, 0.82),
+    0 0 38px rgba(255, 138, 36, 0.34),
+    inset 0 1px 0 rgba(255, 240, 186, 0.25);
+}
+
+.panel-card.is-grand-victory .panel-title {
+  color: #ffe39c;
+  text-shadow: 0 2px 16px rgba(255, 138, 36, 0.65);
+}
+
+.panel-card.is-grand-victory .unlock-banner {
+  background: rgba(114, 201, 122, 0.16);
+  border-color: rgba(114, 201, 122, 0.55);
+  color: #c8f5cd;
+}

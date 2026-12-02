@@ -153,14 +153,13 @@ const LEVELS = Object.freeze([
   },
   {
     number: 7,
-    name: "Core Reactor Chamber",
-    difficulty: "Master",
-    description: "Ignite the master Granary Thermopile and secure the entire harvest.",
-    sector: "Sector 07 • Core Reactor Chamber",
-    spawn: { x: 640, y: 608 },
+    name: "THE FINAL HARVEST",
+    difficulty: "Final Challenge",
+    description: "Grand finale: master timed hopper barriers, sequential thermopiles, and multi-bounce vault circuits to unlock the Vault Gate.",
+    sector: "THE FINAL HARVEST • Final Challenge",
+    spawn: { x: 86, y: 608 },
     doors: [
-      { x: 54, y: 608, label: "VAULT-A", requiredThermopiles: [0, 1, 2] },
-      { x: 1170, y: 608, label: "VAULT-B", requiredThermopiles: [0, 1, 2] },
+      { x: 1152, y: 608, width: 78, height: 118, label: "VAULT-GATE", requiredThermopiles: [0, 1, 2] },
     ],
   },
 ]);
@@ -3196,6 +3195,8 @@ class GameState {
   constructor() {
     this.unlockedLevel = 1;
     this.completedLevels = new Set();
+    this.levelScores = {};
+    this.lastEarnedScore = 0;
     this.settings = {
       volume: 70,
       sfxEnabled: true,
@@ -3245,9 +3246,16 @@ class GameState {
     this.player.reset(spawn.x, spawn.y);
   }
 
-  /** Marks the given level completed and unlocks the next sequential level. */
-  completeLevel(levelNumber) {
+  get totalScore() {
+    return Object.values(this.levelScores).reduce((sum, s) => sum + (Number(s) || 0), 0);
+  }
+
+  /** Marks the given level completed, records best score, and unlocks the next sequential level. */
+  completeLevel(levelNumber, earnedScore = 0) {
     this.completedLevels.add(levelNumber);
+    const prevBest = this.levelScores[levelNumber] || 0;
+    this.lastEarnedScore = Math.max(0, Math.round(earnedScore));
+    this.levelScores[levelNumber] = Math.max(prevBest, this.lastEarnedScore);
     let newlyUnlocked = null;
 
     if (levelNumber >= this.unlockedLevel && levelNumber < LEVELS.length) {
@@ -3263,6 +3271,8 @@ class GameState {
   resetProgress() {
     this.unlockedLevel = 1;
     this.completedLevels.clear();
+    this.levelScores = {};
+    this.lastEarnedScore = 0;
     this.saveProgress();
   }
 
@@ -3271,6 +3281,7 @@ class GameState {
       const payload = {
         unlockedLevel: this.unlockedLevel,
         completedLevels: Array.from(this.completedLevels),
+        levelScores: this.levelScores,
       };
       window.localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify(payload));
     } catch {
@@ -3292,9 +3303,13 @@ class GameState {
           parsed.completedLevels.filter((n) => Number.isInteger(n) && n >= 1 && n <= maxLevel)
         );
       }
+      if (parsed.levelScores && typeof parsed.levelScores === "object") {
+        this.levelScores = { ...parsed.levelScores };
+      }
     } catch {
       this.unlockedLevel = 1;
       this.completedLevels = new Set();
+      this.levelScores = {};
     }
   }
 
@@ -4044,6 +4059,7 @@ class EnvironmentScene {
     this.level4Phase = 10;
     this.level5Phase = 13;
     this.level6Phase = 16;
+    this.level7Phase = 19;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.selectedBumperIndex = 1;
@@ -4078,6 +4094,7 @@ class EnvironmentScene {
     this.level4Phase = 0;
     this.level5Phase = 0;
     this.level6Phase = 0;
+    this.level7Phase = 0;
     this.hoppers = [];
     this.mazeDividers = [];
     this.hazardHitCount = 0;
@@ -4211,6 +4228,7 @@ class EnvironmentScene {
     this.level4Phase = 0;
     this.level5Phase = 0;
     this.level6Phase = 0;
+    this.level7Phase = 0;
     this.hoppers = [];
     this.mazeDividers = [];
     this.hazardHitCount = 0;
@@ -4348,6 +4366,7 @@ class EnvironmentScene {
     this.level4Phase = 0;
     this.level5Phase = 0;
     this.level6Phase = 0;
+    this.level7Phase = 0;
     this.hoppers = [];
     this.mazeDividers = [];
     this.hazardHitCount = 0;
@@ -4538,6 +4557,7 @@ class EnvironmentScene {
     this.level4Phase = 0;
     this.level5Phase = 0;
     this.level6Phase = 0;
+    this.level7Phase = 0;
     this.hoppers = [];
     this.mazeDividers = [];
     this.hazardHitCount = 0;
@@ -4772,6 +4792,7 @@ class EnvironmentScene {
     this.level4Phase = 10;
     this.level5Phase = 0;
     this.level6Phase = 0;
+    this.level7Phase = 0;
     this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: LEVELS[3].spawn.x, y: LEVELS[3].spawn.y };
@@ -4971,6 +4992,7 @@ class EnvironmentScene {
     this.level4Phase = 0;
     this.level5Phase = 13;
     this.level6Phase = 0;
+    this.level7Phase = 0;
     this.mazeDividers = [];
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: LEVELS[4].spawn.x, y: LEVELS[4].spawn.y };
@@ -5232,6 +5254,7 @@ class EnvironmentScene {
     this.level4Phase = 0;
     this.level5Phase = 0;
     this.level6Phase = 16;
+    this.level7Phase = 0;
     this.hazardHitCount = 0;
     this.safeRespawnPoint = { x: LEVELS[5].spawn.x, y: LEVELS[5].spawn.y };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
@@ -5503,6 +5526,296 @@ class EnvironmentScene {
     return { solids, oneWayPlatforms, chutes, platformEdges };
   }
 
+  /**
+   * Builds Level 7 ("THE FINAL HARVEST"): combines every mechanic (angled bumpers,
+   * cycling moving hoppers + timed pulse barrier, sequential + final 3-bounce
+   * thermopile activation, 5 storage platforms, 4 grain chutes, dramatic finale
+   * lighting, and the large VAULT-GATE exit door).
+   */
+  _setupLevel7Finale() {
+    this.isTutorialRoom = false;
+    this.usesMainHall = false;
+    this.activeLevelNumber = 7;
+    this.tutorialPhase = 0;
+    this.level2Phase = 0;
+    this.level3Phase = 0;
+    this.level4Phase = 0;
+    this.level5Phase = 0;
+    this.level6Phase = 0;
+    this.level7Phase = 19;
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: LEVELS[6].spawn.x, y: LEVELS[6].spawn.y };
+    this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
+
+    this.silos = [
+      new GrainSilo({
+        x: 38,
+        y: 124,
+        width: 108,
+        height: 292,
+        grainLevel: 0.96,
+        hasHeaterBands: true,
+        label: "SILO-W",
+      }),
+      new GrainSilo({
+        x: 1116,
+        y: 124,
+        width: 122,
+        height: 266,
+        grainLevel: 0.94,
+        hasHeaterBands: true,
+        label: "VAULT-SILO",
+      }),
+    ];
+
+    this.mazeDividers = [
+      { x: 610, y: 332, width: 30, height: 196, label: "HARVESTER CORE BAFFLE" },
+    ];
+
+    this.platforms = [
+      new TerracedPlatform({
+        x: 165,
+        y: 492,
+        width: 255,
+        deckHeight: 20,
+        supportHeight: 116,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 170,
+        y: 356,
+        width: 205,
+        deckHeight: 20,
+        supportHeight: 136,
+        style: "metal",
+      }),
+      new TerracedPlatform({
+        x: 430,
+        y: 278,
+        width: 425,
+        deckHeight: 20,
+        supportHeight: 214,
+        style: "wood",
+      }),
+      new TerracedPlatform({
+        x: 825,
+        y: 422,
+        width: 245,
+        deckHeight: 20,
+        supportHeight: 186,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 865,
+        y: 528,
+        width: 195,
+        deckHeight: 20,
+        supportHeight: 80,
+        style: "metal",
+      }),
+    ];
+
+    this.chutes = [
+      new GrainChute({ x1: 138, y1: 240, x2: 225, y2: 346, width: 22, pourDrop: 0 }),
+      new GrainChute({ x1: 355, y1: 366, x2: 445, y2: 288, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 735, y1: 288, x2: 845, y2: 432, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 1120, y1: 392, x2: 1035, y2: 468, width: 22, pourDrop: 42 }),
+    ];
+
+    this.conveyors = [
+      new ConveyorSystem({ x: 235, y: 558, width: 190, height: 18, legHeight: 50, direction: 1, speed: 54 }),
+      new ConveyorSystem({ x: 665, y: 550, width: 185, height: 18, legHeight: 58, direction: -1, speed: 54 }),
+    ];
+
+    this.pipes = [
+      new EnergyPipe([[405, 488], [405, 586], [1152, 586], [1152, 592]], { width: 11, phaseOffset: 0.2 }),
+      new EnergyPipe([[930, 524], [930, 572], [1136, 572], [1136, 592]], { width: 11, phaseOffset: 1.0 }),
+      new EnergyPipe([[732, 366], [732, 560], [1120, 560], [1120, 592]], { width: 11, phaseOffset: 1.9 }),
+      new EnergyPipe([[146, 204], [490, 204], [490, 146]], { width: 10, phaseOffset: 2.5 }),
+      new EnergyPipe([[625, 146], [625, 332]], { width: 12, phaseOffset: 0.7 }),
+    ];
+
+    this.sackClusters = [
+      new GrainSackCluster({ x: 200, y: 492, count: 3, hasCrate: true }),
+      new GrainSackCluster({ x: 455, y: 278, count: 2, hasCrate: true }),
+      new GrainSackCluster({ x: 842, y: 422, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 162, y: 608, count: 2, hasCrate: true }),
+    ];
+
+    this.colliders = this._buildLevel7Colliders();
+
+    this.hoppers = [
+      new CloggedHopper({
+        x: 465,
+        y: 608,
+        width: 52,
+        height: 42,
+        patrolMinX: 465,
+        patrolMaxX: 675,
+        dwellDuration: 0.85,
+        warningDuration: 0.75,
+        moveDuration: 1.25,
+        startDir: 1,
+        label: "Harvest Floor Hopper",
+      }),
+      new CloggedHopper({
+        x: 968,
+        y: 422,
+        width: 58,
+        height: 44,
+        patrolMinX: 968,
+        patrolMaxX: 1045,
+        dwellDuration: 1.45,
+        warningDuration: 0.75,
+        moveDuration: 1.15,
+        startDir: 1,
+        blocksPulses: true,
+        label: "Vault Timing Hopper",
+      }),
+      new CloggedHopper({
+        x: 920,
+        y: 608,
+        width: 52,
+        height: 42,
+        patrolMinX: 920,
+        patrolMaxX: 1055,
+        dwellDuration: 0.85,
+        warningDuration: 0.75,
+        moveDuration: 1.2,
+        startDir: 1,
+        label: "Vault Gate Guard Hopper",
+      }),
+    ];
+
+    this.embers = [
+      new CoolingEmber({ x: 225, y: 356, label: "West Sky Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 830, y: 278, label: "Vault Bridge Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 705, y: 550, label: "Harvester Conveyor Ember", aimY: -0.68 }),
+    ];
+
+    this.bumperWalls = [
+      new BumperWall({ cx: 365, cy: 192, width: 122, height: 18, angleDeg: -26, label: "West Manifold Bumper" }),
+      new BumperWall({ cx: 562, cy: 240, width: 118, height: 18, angleDeg: 16, label: "Core Bridge Bumper" }),
+      new BumperWall({ cx: 935, cy: 152, width: 120, height: 18, angleDeg: 20, label: "Upper Harvest Bumper" }),
+      new BumperWall({ cx: 1052, cy: 198, width: 112, height: 18, angleDeg: -10, label: "Vault Drop Bumper" }),
+      new BumperWall({ cx: 885, cy: 352, width: 120, height: 18, angleDeg: -44, label: "Final Relay Bumper A" }),
+      new BumperWall({ cx: 1055, cy: 350, width: 112, height: 18, angleDeg: -38, label: "Final Relay Bumper B" }),
+      new BumperWall({ cx: 755, cy: 204, width: 122, height: 18, angleDeg: 18, label: "Final Vault Deflector C" }),
+    ];
+
+    this.thermopiles = [
+      new Thermopile({
+        cx: 405,
+        cy: 462,
+        label: "Stage 1 Intake Array",
+        alignmentDeg: -57,
+        singleHitCharge: false,
+      }),
+      new Thermopile({
+        cx: 930,
+        cy: 498,
+        label: "Stage 2 Timed Vault Array",
+        alignmentDeg: -111,
+        singleHitCharge: false,
+        prerequisiteIndex: 0,
+      }),
+      new Thermopile({
+        cx: 732,
+        cy: 338,
+        label: "Stage 3 Master Harvest Array",
+        alignmentDeg: -79,
+        singleHitCharge: false,
+        prerequisiteIndex: 1,
+      }),
+    ];
+
+    const level7Cfg = LEVELS[6];
+    this.auxiliaryDoors = level7Cfg.doors.map((d) => new AuxiliaryDoor(d));
+    this.selectedBumperIndex = 0;
+    this.resetEnergyMechanics();
+  }
+
+  /** Builds colliders for Level 7 ("THE FINAL HARVEST"). */
+  _buildLevel7Colliders() {
+    const solids = [
+      CollisionUtils.createRect(0, 608, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "ground",
+        label: "Final Harvest Floor",
+      }),
+      CollisionUtils.createRect(0, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "West Wall",
+      }),
+      CollisionUtils.createRect(CONFIG.LOGICAL_WIDTH - 26, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "East Wall",
+      }),
+      CollisionUtils.createRect(0, 0, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "wall",
+        label: "Ceiling Truss",
+      }),
+      CollisionUtils.createRect(38, 112, 108, 304, {
+        kind: "wall",
+        label: "Silo-W Wall",
+      }),
+      CollisionUtils.createRect(1116, 112, 122, 278, {
+        kind: "wall",
+        label: "Vault Silo Wall",
+      }),
+      CollisionUtils.createRect(610, 332, 30, 196, {
+        kind: "wall",
+        label: "Harvester Core Baffle",
+      }),
+    ];
+
+    const terraces = this.platforms.map((p, idx) =>
+      CollisionUtils.createRect(p.x, p.y, p.width, p.deckHeight, {
+        kind: "terrace",
+        label: [
+          "West Intake Terrace",
+          "West Sky Alcove",
+          "Upper Vault Bridge",
+          "East Mid Terrace",
+          "East Lower Alcove",
+        ][idx] || `Terrace ${idx + 1}`,
+      })
+    );
+
+    const elevated = [
+      CollisionUtils.createRect(235, 558, 190, 18, {
+        kind: "elevated",
+        label: "West Floor Conveyor",
+      }),
+      CollisionUtils.createRect(665, 550, 185, 18, {
+        kind: "elevated",
+        label: "Center East Conveyor",
+      }),
+    ];
+
+    const oneWayPlatforms = [...terraces, ...elevated];
+    const chutes = [
+      CollisionUtils.createSlope(146, 240, 225, 346, {
+        kind: "chute",
+        label: "West Silo Feed Chute",
+      }),
+      CollisionUtils.createSlope(355, 356, 445, 278, {
+        kind: "chute",
+        label: "West Bridge Ascent Chute",
+      }),
+      CollisionUtils.createSlope(735, 278, 845, 422, {
+        kind: "chute",
+        label: "East Vault Descent Chute",
+      }),
+    ];
+
+    const platformEdges = oneWayPlatforms.flatMap((p) => [
+      { x: p.left, y: p.top, side: "left", label: p.label },
+      { x: p.right, y: p.top, side: "right", label: p.label },
+    ]);
+
+    return { solids, oneWayPlatforms, chutes, platformEdges };
+  }
+
   /** Configures per-level geometry, energy objects, and AuxiliaryDoors. */
   configureLevel(levelNumber) {
     if (levelNumber === 1) {
@@ -5517,8 +5830,8 @@ class EnvironmentScene {
       this._setupLevel5Machinery();
     } else if (levelNumber === 6) {
       this._setupLevel6Maze();
-    } else if (levelNumber >= 7) {
-      this._setupMainElevatorHall(levelNumber);
+    } else if (levelNumber === 7) {
+      this._setupLevel7Finale();
     } else {
       this._setupMainElevatorHall(0);
     }
@@ -5606,6 +5919,15 @@ class EnvironmentScene {
         this.level6Phase = 18;
       } else if (tp1Done) {
         this.level6Phase = 17;
+      }
+      return;
+    }
+
+    if (this.activeLevelNumber === 7) {
+      if (door && door.unlocked) {
+        this.level7Phase = 20;
+      } else {
+        this.level7Phase = 19;
       }
     }
   }
@@ -5757,6 +6079,20 @@ class EnvironmentScene {
       return {
         tag: "PHASE 18 • PRECISION DOOR UNLOCKING",
         text: "Final Energy Puzzle unlocked! Route Conveyor Ember through all 3 East Maze bumpers into TP-3 to open EXIT-06!",
+      };
+    }
+
+    if (this.activeLevelNumber === 7) {
+      const door = this.auxiliaryDoors[0];
+      if (this.level7Phase === 20 || (door && door.unlocked)) {
+        return {
+          tag: "PHASE 20 • FINAL AUXILIARY DOOR",
+          text: "VAULT-GATE UNLOCKED! Leap past the Vault Gate Guard Hopper and enter VAULT-GATE for the Final Harvest Victory!",
+        };
+      }
+      return {
+        tag: "PHASE 19 • ULTIMATE THERMOPILE CHALLENGE",
+        text: "Charge TP-1 → Timed TP-2 (wait for Vault Timing Hopper) → 3-Bounce TP-3 to unlock the grand VAULT-GATE!",
       };
     }
 
@@ -6415,11 +6751,16 @@ class EnvironmentScene {
     const H = CONFIG.LOGICAL_HEIGHT;
 
     const isThermalMaze = this.activeLevelNumber === 6;
+    const isFinalHarvest = this.activeLevelNumber === 7;
     const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
     if (isThermalMaze) {
       skyGrad.addColorStop(0, "#121824");
       skyGrad.addColorStop(0.52, "#1f222e");
       skyGrad.addColorStop(1, "#3b231b");
+    } else if (isFinalHarvest) {
+      skyGrad.addColorStop(0, "#190c14");
+      skyGrad.addColorStop(0.48, "#38181a");
+      skyGrad.addColorStop(1, "#6b3319");
     } else {
       skyGrad.addColorStop(0, C.skyTop);
       skyGrad.addColorStop(0.55, C.skyMid);
@@ -6431,7 +6772,7 @@ class EnvironmentScene {
     ctx.save();
     ctx.translate(pxOffset, 0);
 
-    // Upper clerestory skylights (arched amber furnace bays on Level 6)
+    // Upper clerestory skylights (arched amber furnace bays on Level 6; radiant sunset cathedral bays on Level 7)
     const windowXs = isThermalMaze ? [110, 345, 580, 815, 1050] : [190, 440, 740, 990];
     windowXs.forEach((wx) => {
       if (isThermalMaze) {
@@ -6441,6 +6782,13 @@ class EnvironmentScene {
         ctx.fillStyle = C.metalDark;
         ctx.fillRect(wx + 45, 26, 4, 58);
         ctx.fillRect(wx, 53, 94, 4);
+      } else if (isFinalHarvest) {
+        DrawUtils.outlinedRect(ctx, wx, 20, 124, 68, "#ff9d3b", C.metalOutline, 3);
+        ctx.fillStyle = "rgba(255, 232, 160, 0.85)";
+        ctx.fillRect(wx + 6, 26, 112, 56);
+        ctx.fillStyle = C.metalDark;
+        ctx.fillRect(wx + 60, 20, 4, 68);
+        ctx.fillRect(wx, 52, 124, 4);
       } else {
         DrawUtils.outlinedRect(ctx, wx, 24, 118, 62, "#f3c556", C.metalOutline, 3);
         ctx.fillStyle = "rgba(255, 240, 186, 0.72)";
@@ -6454,7 +6802,7 @@ class EnvironmentScene {
     });
 
     // Overhead pitched steel roof trusses
-    ctx.strokeStyle = isThermalMaze ? "#282e3d" : C.metalOutline;
+    ctx.strokeStyle = isThermalMaze ? "#282e3d" : isFinalHarvest ? "#2b1614" : C.metalOutline;
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(-40, 108);
@@ -6468,12 +6816,22 @@ class EnvironmentScene {
     }
     ctx.stroke();
 
-    // Diagonal sunbeams / copper furnace shafts
-    const shimmer = 0.015 * Math.sin(time * 0.9);
-    DrawUtils.lightShaft(ctx, 195, 108, 330, 210, 86, 620, (isThermalMaze ? 0.09 : 0.13) + shimmer);
-    DrawUtils.lightShaft(ctx, 445, 108, 560, 220, 86, 620, (isThermalMaze ? 0.11 : 0.16) + shimmer);
-    DrawUtils.lightShaft(ctx, 745, 108, 650, 220, 86, 620, (isThermalMaze ? 0.1 : 0.14) - shimmer);
-    DrawUtils.lightShaft(ctx, 995, 108, 880, 200, 86, 620, (isThermalMaze ? 0.08 : 0.11) + shimmer);
+    // Diagonal sunbeams / harvest cathedral shafts (extra bright + vault spotlight on Level 7)
+    const shimmer = 0.018 * Math.sin(time * 1.1);
+    const beamBase = isFinalHarvest ? 0.19 : isThermalMaze ? 0.09 : 0.13;
+    DrawUtils.lightShaft(ctx, 195, 108, 330, 210, 86, 620, beamBase + shimmer);
+    DrawUtils.lightShaft(ctx, 445, 108, 560, 220, 86, 620, beamBase + 0.03 + shimmer);
+    DrawUtils.lightShaft(ctx, 745, 108, 650, 220, 86, 620, beamBase + 0.01 - shimmer);
+    DrawUtils.lightShaft(ctx, 995, 108, 1110, 200, 110, 620, (isFinalHarvest ? 0.24 : beamBase) + shimmer);
+
+    if (isFinalHarvest) {
+      // Dramatic warm pulse horizon glow behind the Final Harvest chamber
+      const finaleGlow = ctx.createRadialGradient(1152, 540, 18, 1152, 540, 260);
+      finaleGlow.addColorStop(0, `rgba(255, 185, 84, ${0.22 + 0.08 * Math.sin(time * 3)})`);
+      finaleGlow.addColorStop(1, "rgba(255, 118, 24, 0)");
+      ctx.fillStyle = finaleGlow;
+      ctx.fillRect(880, 260, 400, 360);
+    }
 
     ctx.restore();
   }
@@ -7003,6 +7361,10 @@ class MenuController {
 
     this.pauseLevelLabel = document.getElementById("pause-level-label");
     this.completeSummary = document.getElementById("complete-summary");
+    this.completeEyebrow = document.getElementById("complete-eyebrow");
+    this.completeTitle = document.getElementById("complete-title");
+    this.completeCard = document.getElementById("complete-card");
+    this.completeStats = document.getElementById("complete-stats");
     this.completeUnlockNote = document.getElementById("complete-unlock-note");
     this.btnNextLevel = document.getElementById("btn-next-level");
 
@@ -7265,9 +7627,26 @@ class MenuController {
     if (state.mode === GAME_STATES.LEVEL_COMPLETE) {
       this.uiLayer.classList.add("is-subscreen");
       const info = LEVELS[state.currentLevel - 1] || LEVELS[0];
-      this.completeSummary.textContent = `Level ${info.number}: ${info.name} Cleared!`;
+      const isFinalVictory = state.currentLevel >= LEVELS.length;
+
+      if (this.completeCard) {
+        this.completeCard.classList.toggle("is-grand-victory", isFinalVictory);
+      }
+      if (isFinalVictory) {
+        if (this.completeEyebrow) this.completeEyebrow.textContent = "ULTIMATE HARVEST SECURED";
+        if (this.completeTitle) this.completeTitle.textContent = "GRANARY MASTER!";
+        this.completeSummary.textContent = `Congratulations! Level ${info.number}: ${info.name} Cleared!`;
+      } else {
+        if (this.completeEyebrow) this.completeEyebrow.textContent = "SECTOR STABILIZED";
+        if (this.completeTitle) this.completeTitle.textContent = "LEVEL COMPLETE";
+        this.completeSummary.textContent = `Level ${info.number}: ${info.name} Cleared!`;
+      }
+      if (this.completeStats) {
+        this.completeStats.hidden = false;
+        this.completeStats.textContent = `Total Score: ${state.totalScore.toLocaleString()} pts  •  Completed Levels: ${state.completedLevels.size} / ${LEVELS.length}`;
+      }
       this.completeUnlockNote.textContent = state.lastUnlockMessage;
-      this.btnNextLevel.hidden = state.currentLevel >= LEVELS.length;
+      this.btnNextLevel.hidden = isFinalVictory;
       this.screens.complete.hidden = false;
     }
   }
@@ -7326,19 +7705,25 @@ class Game {
     this.menu.sync();
   }
 
-  /** Completes the current level, unlocks the next sequential level, and shows summary. */
+  /** Completes the current level, awards score, unlocks the next sequential level, and shows summary/victory. */
   completeCurrentLevel() {
     const completed = this.state.currentLevel;
-    const newlyUnlocked = this.state.completeLevel(completed);
+    const totalChargePct = this.scene.thermopiles.reduce((sum, tp) => sum + tp.chargeValue, 0);
+    const speedBonus = Math.max(100, Math.round(1200 - this.state.sessionTime * 8));
+    const chargeBonus = Math.round(totalChargePct * 4);
+    const hazardBonus = Math.max(0, 600 - this.scene.hazardHitCount * 150);
+    const earnedScore = completed * 1000 + speedBonus + chargeBonus + hazardBonus;
+
+    const newlyUnlocked = this.state.completeLevel(completed, earnedScore);
 
     if (newlyUnlocked) {
-      this.state.lastUnlockMessage = `Level ${newlyUnlocked} (${LEVELS[newlyUnlocked - 1].name}) Unlocked!`;
+      this.state.lastUnlockMessage = `+${earnedScore} pts • Level ${newlyUnlocked} (${LEVELS[newlyUnlocked - 1].name}) Unlocked!`;
       this.audio.playUnlock();
     } else if (completed >= LEVELS.length) {
-      this.state.lastUnlockMessage = "All 7 Granary Thermopile Sectors Cleared!";
+      this.state.lastUnlockMessage = `Harvest Mastery Achieved (+${earnedScore} pts)! All ${this.state.completedLevels.size}/${LEVELS.length} granary levels conquered — the harvest power core shines forever!`;
       this.audio.playUnlock();
     } else {
-      this.state.lastUnlockMessage = `Sector ${completed} Re-stabilized.`;
+      this.state.lastUnlockMessage = `Sector ${completed} Re-stabilized (+${earnedScore} pts).`;
       this.audio.playStart();
     }
 
