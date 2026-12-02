@@ -120,13 +120,13 @@ const LEVELS = Object.freeze([
   },
   {
     number: 4,
-    name: "Steam & Gearworks",
-    difficulty: "Moderate",
-    description: "Navigate interlocking flywheels and pressurized thermal ducts.",
-    sector: "Sector 04 • Steam & Gearworks",
-    spawn: { x: 640, y: 608 },
+    name: "THE HOPPER HAZARD",
+    difficulty: "Easy",
+    description: "Clogged auger sector: avoid jammed hopper machinery, rebound heat pulses cleanly, and charge dual thermopiles.",
+    sector: "THE HOPPER HAZARD • Easy",
+    spawn: { x: 88, y: 608 },
     doors: [
-      { x: 415, y: 332, label: "GEAR-04", requiredThermopiles: [0, 1] },
+      { x: 1170, y: 608, label: "EXIT-04", requiredThermopiles: [0, 1] },
     ],
   },
   {
@@ -277,6 +277,11 @@ class AudioFeedback {
     this._playTone(220, 0.14, "triangle", 0.1, 330);
     setTimeout(() => this._playTone(440, 0.16, "triangle", 0.1, 660), 90);
     setTimeout(() => this._playTone(660, 0.24, "sine", 0.11, 880), 190);
+  }
+
+  playHazardHit() {
+    this._playTone(150, 0.16, "sawtooth", 0.1, 75);
+    setTimeout(() => this._playTone(115, 0.22, "square", 0.08, 65), 75);
   }
 }
 
@@ -777,6 +782,29 @@ class Player {
 
     // Lightweight footstep / jump / landing dust puffs
     this.dustPuffs = [];
+
+    // Hazard damage / respawn feedback timers
+    this.damageFlash = 0;
+    this.invulnTimer = 0;
+    this.damageCount = 0;
+  }
+
+  /** Applies hazard damage flash & brief invulnerability, and optionally respawns to safety. */
+  takeHazardDamage(respawnX = null, respawnY = null) {
+    this.damageCount += 1;
+    this.damageFlash = 1.0;
+    this.invulnTimer = 1.1;
+    if (respawnX !== null && respawnY !== null) {
+      this.x = respawnX;
+      this.y = respawnY;
+      this.vx = 0;
+      this.vy = 0;
+      this.onGround = true;
+      this.onSlope = false;
+      this.currentSurface = null;
+      this.scaleX = 1.18;
+      this.scaleY = 0.84;
+    }
   }
 
   get centerY() {
@@ -794,6 +822,12 @@ class Player {
   update(dt, input, colliders, bounds, audio = null) {
     this.animTime += dt;
     this._updateDust(dt);
+    if (this.damageFlash > 0) {
+      this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
+    }
+    if (this.invulnTimer > 0) {
+      this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    }
 
     // Blink countdown
     this.blinkTimer -= dt;
@@ -1154,6 +1188,22 @@ class Player {
 
     ctx.restore();
     ctx.restore();
+
+    // Hazard damage flash & invulnerability blink ring
+    if (this.damageFlash > 0 || (this.invulnTimer > 0 && Math.floor(this.invulnTimer * 14) % 2 === 0)) {
+      ctx.save();
+      ctx.strokeStyle = this.damageFlash > 0
+        ? `rgba(255, 92, 64, ${0.45 + this.damageFlash * 0.55})`
+        : "rgba(255, 204, 102, 0.65)";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(
+        this.x - this.halfWidth - 3,
+        this.y - this.height - 3,
+        this.width + 6,
+        this.height + 6
+      );
+      ctx.restore();
+    }
   }
 
   _drawBackpack(ctx, x, y) {
@@ -2813,6 +2863,181 @@ class AuxiliaryDoor {
   }
 }
 
+/**
+ * Stationary Clogged Auger Hopper obstacle for Level 4+.
+ * Renders unmistakable hazard stripes, jammed grain & spiral auger blades,
+ * red strobing warning lamp, proximity danger cue, and collision hitbox.
+ */
+class CloggedHopper {
+  /**
+   * @param {object} options
+   * @param {number} options.x - Center horizontal anchor on supporting floor/deck.
+   * @param {number} options.y - Supporting deck top baseline Y.
+   * @param {number} [options.width] - Visual housing width.
+   * @param {number} [options.height] - Visual height above supporting surface.
+   * @param {string} [options.label]
+   */
+  constructor(options) {
+    this.x = options.x;
+    this.y = options.y;
+    this.width = options.width ?? 54;
+    this.height = options.height ?? 42;
+    this.label = options.label || "Clogged Auger Hopper";
+    this.warnRadius = options.warnRadius ?? 138;
+    this.hitFlash = 0;
+    this.isPlayerNear = false;
+    this.smokePhase = options.smokePhase ?? (this.x * 0.03);
+  }
+
+  /** Forgiving inner hazard hitbox so clean platformer leaps feel fair. */
+  getHitbox() {
+    const padX = 5;
+    const padTop = 5;
+    return {
+      left: this.x - this.width * 0.5 + padX,
+      right: this.x + this.width * 0.5 - padX,
+      top: this.y - this.height + padTop,
+      bottom: this.y - 2,
+    };
+  }
+
+  /** Tests AABB overlap between the explorer and this jammed hopper hazard. */
+  checkCollision(player) {
+    if (!player) return false;
+    const pRect = CollisionUtils.getPlayerRect(player.x, player.y, player.footHalfWidth, player.height - 4);
+    return CollisionUtils.aabbIntersects(pRect, this.getHitbox());
+  }
+
+  update(dt, player = null) {
+    this.smokePhase += dt * 3.8;
+    if (this.hitFlash > 0) {
+      this.hitFlash = Math.max(0, this.hitFlash - dt * 2.4);
+    }
+    this.isPlayerNear = player
+      ? Math.hypot(player.x - this.x, player.y - this.y) <= this.warnRadius
+      : false;
+  }
+
+  draw(ctx, time, showWarning = true) {
+    const C = CONFIG.COLORS;
+    const hw = this.width * 0.5;
+    const topY = this.y - this.height;
+    const strobe = 0.5 + 0.5 * Math.sin(time * 7.2 + this.x * 0.05);
+
+    ctx.save();
+
+    // 1. Subtle danger glow & floor caution halo
+    const auraAlpha = this.isPlayerNear ? 0.36 + strobe * 0.18 : 0.16 + strobe * 0.08;
+    const grad = ctx.createRadialGradient(this.x, this.y - this.height * 0.45, 6, this.x, this.y - this.height * 0.45, hw + 22);
+    grad.addColorStop(0, `rgba(255, 78, 48, ${auraAlpha + this.hitFlash * 0.35})`);
+    grad.addColorStop(1, "rgba(255, 64, 32, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y - this.height * 0.45, hw + 22, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Heavy dark crimson-rusted trapezoidal hopper funnel
+    ctx.beginPath();
+    ctx.moveTo(this.x - hw, topY + 6);
+    ctx.lineTo(this.x + hw, topY + 6);
+    ctx.lineTo(this.x + hw * 0.72, this.y - 8);
+    ctx.lineTo(this.x - hw * 0.72, this.y - 8);
+    ctx.closePath();
+    ctx.fillStyle = this.hitFlash > 0 ? "#8a291e" : "#4b231e";
+    ctx.fill();
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // 3. Base flange & yellow/black hazard caution chevrons
+    DrawUtils.outlinedRect(ctx, this.x - hw * 0.78, this.y - 10, this.width * 0.78, 10, "#231a18", C.metalOutline, 1.8);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(this.x - hw * 0.74, this.y - 9, this.width * 0.74, 8);
+    ctx.clip();
+    ctx.fillStyle = "#f2b632";
+    for (let sx = -hw; sx < hw + 16; sx += 12) {
+      ctx.beginPath();
+      ctx.moveTo(this.x + sx, this.y - 1);
+      ctx.lineTo(this.x + sx + 6, this.y - 1);
+      ctx.lineTo(this.x + sx + 10, this.y - 9);
+      ctx.lineTo(this.x + sx + 4, this.y - 9);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 4. Jammed golden grain mound + stationary helical auger screw teeth in throat
+    ctx.fillStyle = C.grainDark;
+    ctx.beginPath();
+    ctx.ellipse(this.x, topY + 9, hw - 4, 8, 0, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Jagged jammed metallic auger screw teeth sticking out of clogged grain
+    ctx.fillStyle = "#c8c2bd";
+    ctx.strokeStyle = C.metalOutline;
+    ctx.lineWidth = 1.6;
+    for (let k = -1; k <= 1; k += 1) {
+      const bx = this.x + k * 14;
+      const rattle = Math.sin(time * 24 + k * 2.1) * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(bx - 6, topY + 8);
+      ctx.lineTo(bx + rattle, topY - 4);
+      ctx.lineTo(bx + 6, topY + 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Top hopper steel collar rim
+    DrawUtils.outlinedRect(ctx, this.x - hw - 3, topY + 4, this.width + 6, 8, C.metalMid, C.metalOutline, 1.8, C.metalHighlight);
+
+    // 5. Strobing red hazard dome lamp on center plate
+    DrawUtils.outlinedRect(ctx, this.x - 8, topY + 17, 16, 12, C.metalDark, C.metalOutline, 1.5);
+    ctx.fillStyle = strobe > 0.45 ? "#ff4e32" : "#8f2618";
+    ctx.beginPath();
+    ctx.arc(this.x, topY + 23, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Wisp of overheating dark steam above jammed auger
+    for (let s = 0; s < 2; s += 1) {
+      const cycle = (this.smokePhase * 0.25 + s * 0.5) % 1;
+      const sx = this.x + Math.sin(cycle * 5 + s) * 6;
+      const sy = topY - 4 - cycle * 18;
+      ctx.fillStyle = `rgba(92, 74, 66, ${(1 - cycle) * 0.5})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.5 + cycle * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 6. Warning triangle badge & proximity danger alert
+    if (showWarning) {
+      const badgeText = this.isPlayerNear ? "⚠ DANGER • LEAP CLEAR" : "⚠ CLOGGED AUGER";
+      const bw = badgeText.length * 6.2 + 16;
+      const by = topY - 29;
+      DrawUtils.outlinedRect(
+        ctx,
+        this.x - bw * 0.5,
+        by,
+        bw,
+        18,
+        C.hudBg,
+        this.isPlayerNear ? "#ff5a3c" : "#f2b632",
+        1.4
+      );
+      ctx.fillStyle = this.isPlayerNear ? "#ff947a" : "#ffd257";
+      ctx.font = "700 9.5px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(badgeText, this.x, by + 12.5);
+    }
+
+    ctx.restore();
+  }
+}
+
 /* --------------------------------------------------------------------------
    8. Game State Initialization
    -------------------------------------------------------------------------- */
@@ -3669,6 +3894,7 @@ class EnvironmentScene {
     this.tutorialPhase = 1;
     this.level2Phase = 4;
     this.level3Phase = 7;
+    this.level4Phase = 10;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.selectedBumperIndex = 1;
@@ -3680,6 +3906,9 @@ class EnvironmentScene {
     this.fadingTrails = [];
     this.energySparks = [];
     this.worldHints = [];
+    this.hoppers = [];
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: 640, y: 608 };
     this.activePathPreview = null;
     this.auxiliaryDoors = [];
 
@@ -3687,7 +3916,7 @@ class EnvironmentScene {
   }
 
   /**
-   * Builds the full industrial grain elevator hall (used for Title showcase and Levels 4-7).
+   * Builds the full industrial grain elevator hall (used for Title showcase and Levels 5-7).
    */
   _setupMainElevatorHall(levelNumber = 0) {
     this.isTutorialRoom = false;
@@ -3696,6 +3925,10 @@ class EnvironmentScene {
     this.tutorialPhase = 0;
     this.level2Phase = 0;
     this.level3Phase = 0;
+    this.level4Phase = 0;
+    this.hoppers = [];
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: 640, y: 608 };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.silos = [
@@ -3822,6 +4055,10 @@ class EnvironmentScene {
     this.tutorialPhase = 1;
     this.level2Phase = 0;
     this.level3Phase = 0;
+    this.level4Phase = 0;
+    this.hoppers = [];
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: 220, y: 608 };
     this.playBounds = { minX: 150, maxX: 1130, minY: 140, floorY: 608 };
 
     // Simple framing grain silos outside the cozy tutorial room walls
@@ -3952,6 +4189,10 @@ class EnvironmentScene {
     this.tutorialPhase = 0;
     this.level2Phase = 4;
     this.level3Phase = 0;
+    this.level4Phase = 0;
+    this.hoppers = [];
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: 110, y: 608 };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.silos = [
@@ -4135,6 +4376,10 @@ class EnvironmentScene {
     this.tutorialPhase = 0;
     this.level2Phase = 0;
     this.level3Phase = 7;
+    this.level4Phase = 0;
+    this.hoppers = [];
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: 105, y: 608 };
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.silos = [
@@ -4350,6 +4595,201 @@ class EnvironmentScene {
     return { solids, oneWayPlatforms, chutes, platformEdges };
   }
 
+  /**
+   * Builds Level 4 ("THE HOPPER HAZARD"): introduces stationary CloggedHopper
+   * hazard obstacles, damage & safe respawn collision handling, Phases 10-12,
+   * dual Thermopile collection (TP-1 & TP-2), and EXIT-04 exit door.
+   */
+  _setupLevel4Hazard() {
+    this.isTutorialRoom = false;
+    this.usesMainHall = false;
+    this.activeLevelNumber = 4;
+    this.tutorialPhase = 0;
+    this.level2Phase = 0;
+    this.level3Phase = 0;
+    this.level4Phase = 10;
+    this.hazardHitCount = 0;
+    this.safeRespawnPoint = { x: LEVELS[3].spawn.x, y: LEVELS[3].spawn.y };
+    this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
+
+    this.silos = [
+      new GrainSilo({
+        x: 42,
+        y: 126,
+        width: 118,
+        height: 300,
+        grainLevel: 0.88,
+        hasHeaterBands: true,
+        label: "SILO-01",
+      }),
+      new GrainSilo({
+        x: 1114,
+        y: 126,
+        width: 124,
+        height: 300,
+        grainLevel: 0.74,
+        hasHeaterBands: true,
+        label: "SILO-02",
+      }),
+    ];
+
+    this.platforms = [
+      new TerracedPlatform({
+        x: 185,
+        y: 486,
+        width: 280,
+        deckHeight: 20,
+        supportHeight: 122,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 515,
+        y: 406,
+        width: 255,
+        deckHeight: 20,
+        supportHeight: 202,
+        style: "metal",
+      }),
+      new TerracedPlatform({
+        x: 825,
+        y: 480,
+        width: 260,
+        deckHeight: 20,
+        supportHeight: 128,
+        style: "hybrid",
+      }),
+    ];
+
+    this.chutes = [
+      new GrainChute({ x1: 150, y1: 224, x2: 265, y2: 326, width: 22, pourDrop: 0 }),
+      new GrainChute({ x1: 435, y1: 496, x2: 535, y2: 416, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 750, y1: 416, x2: 855, y2: 490, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 1120, y1: 496, x2: 1035, y2: 550, width: 22, pourDrop: 38 }),
+    ];
+
+    this.conveyors = [
+      new ConveyorSystem({ x: 495, y: 544, width: 290, height: 18, legHeight: 64, direction: 1, speed: 46 }),
+    ];
+
+    this.pipes = [
+      new EnergyPipe([[579, 404], [579, 578], [1170, 578], [1170, 588]], { width: 10, phaseOffset: 0.3 }),
+      new EnergyPipe([[1019, 474], [1019, 560], [1152, 560], [1152, 588]], { width: 10, phaseOffset: 1.5 }),
+      new EnergyPipe([[160, 210], [440, 210], [440, 168]], { width: 10, phaseOffset: 2.3 }),
+    ];
+
+    this.sackClusters = [
+      new GrainSackCluster({ x: 380, y: 486, count: 2, hasCrate: true }),
+      new GrainSackCluster({ x: 900, y: 480, count: 2, hasCrate: true }),
+      new GrainSackCluster({ x: 215, y: 608, count: 2, hasCrate: false }),
+    ];
+
+    this.colliders = this._buildLevel4Colliders();
+
+    // 3 Stationary Clogged Auger Hopper obstacles placed in fair, strategic locations
+    this.hoppers = [
+      new CloggedHopper({ x: 340, y: 608, label: "West Floor Hopper" }),
+      new CloggedHopper({ x: 642, y: 406, label: "Bridge Auger Hopper" }),
+      new CloggedHopper({ x: 995, y: 608, label: "East Exit Hopper" }),
+    ];
+
+    this.embers = [
+      new CoolingEmber({ x: 225, y: 486, label: "West Terrace Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 730, y: 406, label: "East Bridge Ember", aimY: -0.68 }),
+    ];
+
+    this.bumperWalls = [
+      new BumperWall({ cx: 395, cy: 298, width: 126, height: 18, angleDeg: -46, label: "West Funnel Bumper" }),
+      new BumperWall({ cx: 640, cy: 292, width: 120, height: 18, angleDeg: 34, label: "Overhead Bridge Bumper" }),
+      new BumperWall({ cx: 925, cy: 196, width: 122, height: 18, angleDeg: 8, label: "East Loft Bumper" }),
+      new BumperWall({ cx: 1052, cy: 228, width: 112, height: 18, angleDeg: 24, label: "Silo-02 Hazard Bumper" }),
+    ];
+
+    this.thermopiles = [
+      new Thermopile({
+        cx: 579,
+        cy: 376,
+        label: "West Bridge Array",
+        alignmentDeg: -54,
+        singleHitCharge: false,
+      }),
+      new Thermopile({
+        cx: 1019,
+        cy: 448,
+        label: "East Terrace Array",
+        alignmentDeg: -85,
+        singleHitCharge: false,
+      }),
+    ];
+
+    const level4Cfg = LEVELS[3];
+    this.auxiliaryDoors = level4Cfg.doors.map((d) => new AuxiliaryDoor(d));
+    this.selectedBumperIndex = 0;
+    this.resetEnergyMechanics();
+  }
+
+  /** Builds colliders for Level 4 ("THE HOPPER HAZARD"). */
+  _buildLevel4Colliders() {
+    const solids = [
+      CollisionUtils.createRect(0, 608, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "ground",
+        label: "Hopper Sector Floor",
+      }),
+      CollisionUtils.createRect(0, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "West Sector Wall",
+      }),
+      CollisionUtils.createRect(CONFIG.LOGICAL_WIDTH - 26, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "East Sector Wall",
+      }),
+      CollisionUtils.createRect(0, 0, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "wall",
+        label: "Ceiling Truss",
+      }),
+      CollisionUtils.createRect(42, 112, 118, 314, {
+        kind: "wall",
+        label: "Silo-01 Wall",
+      }),
+      CollisionUtils.createRect(1114, 112, 124, 314, {
+        kind: "wall",
+        label: "Silo-02 Wall",
+      }),
+    ];
+
+    const terraces = this.platforms.map((p, idx) =>
+      CollisionUtils.createRect(p.x, p.y, p.width, p.deckHeight, {
+        kind: "terrace",
+        label: ["West Hazard Terrace", "Center Bridge", "East Hazard Terrace"][idx] || `Terrace ${idx + 1}`,
+      })
+    );
+
+    const elevated = [
+      CollisionUtils.createRect(495, 544, 290, 18, {
+        kind: "elevated",
+        label: "Center Conveyor Deck",
+      }),
+    ];
+
+    const oneWayPlatforms = [...terraces, ...elevated];
+    const chutes = [
+      CollisionUtils.createSlope(435, 486, 535, 406, {
+        kind: "chute",
+        label: "West Bridge Chute",
+      }),
+      CollisionUtils.createSlope(750, 406, 855, 480, {
+        kind: "chute",
+        label: "East Bridge Chute",
+      }),
+    ];
+
+    const platformEdges = oneWayPlatforms.flatMap((p) => [
+      { x: p.left, y: p.top, side: "left", label: p.label },
+      { x: p.right, y: p.top, side: "right", label: p.label },
+    ]);
+
+    return { solids, oneWayPlatforms, chutes, platformEdges };
+  }
+
   /** Configures per-level geometry, energy objects, and AuxiliaryDoors. */
   configureLevel(levelNumber) {
     if (levelNumber === 1) {
@@ -4358,14 +4798,16 @@ class EnvironmentScene {
       this._setupLevel2Room();
     } else if (levelNumber === 3) {
       this._setupLevel3Passage();
-    } else if (levelNumber >= 4) {
+    } else if (levelNumber === 4) {
+      this._setupLevel4Hazard();
+    } else if (levelNumber >= 5) {
       this._setupMainElevatorHall(levelNumber);
     } else {
       this._setupMainElevatorHall(0);
     }
   }
 
-  /** Updates gameplay phase guidance for Levels 1 (1-3), 2 (4-6), and 3 (7-9). */
+  /** Updates gameplay phase guidance for Levels 1 (1-3), 2 (4-6), 3 (7-9), and 4 (10-12). */
   _updateTutorialPhase(player) {
     if (!player) return;
 
@@ -4409,6 +4851,21 @@ class EnvironmentScene {
       }
       if (this.level3Phase === 7 && (player.y <= 475 || anyEmberFired || this.embers.some((e) => e.isPlayerNear))) {
         this.level3Phase = 8;
+      }
+      return;
+    }
+
+    if (this.activeLevelNumber === 4) {
+      const anyTpCharging = this.thermopiles.some((t) => t.chargeValue > 0);
+      if ((door && door.unlocked) || anyTpCharging) {
+        this.level4Phase = 12;
+        return;
+      }
+      if (
+        this.level4Phase === 10 &&
+        (player.x >= 325 || player.y <= 500 || this.hazardHitCount > 0 || this.embers.some((e) => e.isPlayerNear))
+      ) {
+        this.level4Phase = 11;
       }
     }
   }
@@ -4482,6 +4939,32 @@ class EnvironmentScene {
       return {
         tag: "PHASE 9 • DUAL THERMOPILE COLLECTION",
         text: "Charge BOTH Thermopiles (TP-1 & TP-2) to 100% — EXIT-03 unlocks only once both meters are COMPLETE!",
+      };
+    }
+
+    if (this.activeLevelNumber === 4) {
+      const door = this.auxiliaryDoors[0];
+      if (this.level4Phase === 10) {
+        return {
+          tag: "PHASE 10 • CLOGGED AUGER INTRODUCTION",
+          text: "Watch out for red-striped Clogged Auger Hoppers! Jump cleanly over them or respawn at start.",
+        };
+      }
+      if (this.level4Phase === 11) {
+        return {
+          tag: "PHASE 11 • HOPPER AVOIDANCE",
+          text: "Avoid jammed hoppers along the bridge & floor while aligning bumpers ([Tab], [Q]/[E]) to bounce Embers!",
+        };
+      }
+      if (door && door.unlocked) {
+        return {
+          tag: "PHASE 12 • SAFE ENERGY COLLECTION COMPLETE",
+          text: "Both Thermopiles charged! Leap clear of the East Floor Hopper into EXIT-04 to clear THE HOPPER HAZARD.",
+        };
+      }
+      return {
+        tag: "PHASE 12 • SAFE ENERGY COLLECTION",
+        text: "Safely charge BOTH TP-1 and TP-2 to 100% without hitting Clogged Hoppers to unlock EXIT-04!",
       };
     }
 
@@ -4840,6 +5323,23 @@ class EnvironmentScene {
     this.embers.forEach((ember) => ember.update(dt, player));
     this.bumperWalls.forEach((bumper) => bumper.update(dt, pointer));
     this.thermopiles.forEach((tp) => tp.update(dt, player, pointer));
+    this.hoppers.forEach((hopper) => {
+      hopper.update(dt, player);
+      if (player && player.invulnTimer <= 0 && hopper.checkCollision(player)) {
+        hopper.hitFlash = 1;
+        this.hazardHitCount += 1;
+        this.spawnEnergySparks(player.x, player.centerY, 14, true);
+        if (audio) audio.playHazardHit();
+        player.takeHazardDamage(this.safeRespawnPoint.x, this.safeRespawnPoint.y);
+        this.worldHints.push({
+          x: Math.max(150, Math.min(CONFIG.LOGICAL_WIDTH - 150, hopper.x)),
+          y: Math.max(145, hopper.y - 54),
+          text: "⚠ CLOGGED AUGER HIT — RESPAWNED!",
+          life: 1.8,
+          maxLife: 1.8,
+        });
+      }
+    });
     this.auxiliaryDoors.forEach((door) =>
       door.update(
         dt,
@@ -4943,6 +5443,7 @@ class EnvironmentScene {
     }
     this.bumperWalls.forEach((bumper) => bumper.draw(ctx, time, state.mode === GAME_STATES.PLAYING));
     this.thermopiles.forEach((tp) => tp.draw(ctx, time, state.mode === GAME_STATES.PLAYING));
+    this.hoppers.forEach((hopper) => hopper.draw(ctx, time, state.mode === GAME_STATES.PLAYING));
     this.embers.forEach((ember) => ember.draw(ctx, state.mode === GAME_STATES.PLAYING));
     this._drawFadingTrails(ctx);
     this.energyPulses.forEach((pulse) => pulse.draw(ctx));
@@ -5503,8 +6004,10 @@ class Renderer {
 
     ctx.fillStyle = C.textPrimary;
     ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
+    const hazardTxt =
+      this.scene.hoppers.length > 0 ? `   |   Hits: ${this.scene.hazardHitCount}` : "";
     ctx.fillText(
-      `Embers: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays: ${energy.chargedArrays}/${energy.totalArrays}   |   Doors Open: ${energy.openDoors}/${energy.totalDoors}`,
+      `Embers: ${energy.readyEmbers}/${energy.totalEmbers}   |   Arrays: ${energy.chargedArrays}/${energy.totalArrays}   |   Doors Open: ${energy.openDoors}/${energy.totalDoors}${hazardTxt}`,
       52,
       66
     );
