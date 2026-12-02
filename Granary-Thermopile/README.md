@@ -27,8 +27,8 @@ Open `Granary-Thermopile/index.html` directly in any modern web browser without 
 
 - **Main Menu (`GRANARY THERMOPILE`)**: Rendered over the live animated granary elevator backdrop with smooth metallic sheen and elevation hover animations across **Play Game**, **Level Selection**, **How to Play**, **Settings**, and **Credits**.
 - **7-Level Progression**:
-  - `Play Game` launches **Level 1** (`Outer Silo Intake`).
-  - **Level Selection** displays 7 distinct sector cards with clear `LOCKED`, `UNLOCKED`, and `CLEARED` states.
+  - `Play Game` launches **Level 1: THE FIRST SPARK** (`Beginner` tutorial) — a calm, beginner-friendly grain elevator room (no moving auger hoppers/conveyors) featuring 3 guided phases: *Granary Exploration*, *Cooling Ember Discovery*, and *Basic Thermopile Alignment*, with 1 Cooling Ember, 1 Angled Bumper Wall, 1 Thermopile Array, and 1 Auxiliary Door.
+  - **Level Selection** displays 7 distinct sector cards with difficulty labels and clear `LOCKED`, `UNLOCKED`, and `CLEARED` states.
   - Only Level 1 starts unlocked; completing each level unlocks the next sequential level (persisted in `localStorage`).
 - **Player Character (`Player`)**: 2D industrial explorer wearing a safety helmet with headlamp, denim coveralls over a work shirt, steel-toed boots, and a utility backpack; features smooth horizontal acceleration/deceleration, gravity, responsive jumping (coyote time & jump buffering), and idle/walk/jump/land animations.
 - **Platform & Collision System (`CollisionUtils` & `EnvironmentScene.getColliders()`)**: Separated-axis AABB, one-way platform, sloped grain chute, and platform edge detection across solid ground (`Main Granary Floor`), industrial walls (outer hall walls, ceiling truss, `Silo-01`, `Silo-02`), terraced storage floors, elevated conveyor/pedestal platforms, and sloped grain chutes.
