@@ -119,14 +119,39 @@ body {
   display: none;
 }
 
+.screen-transition {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 138, 36, 0.28) 0%, rgba(12, 9, 8, 0.94) 72%);
+}
+
+.screen-transition.is-active {
+  animation: thermalScreenWipe 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes thermalScreenWipe {
+  0% {
+    opacity: 0;
+  }
+  32% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 @keyframes screenFadeIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(8px) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 

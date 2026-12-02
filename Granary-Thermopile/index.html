@@ -22,6 +22,8 @@
       <div id="ui-layer" class="ui-layer" aria-live="polite">
         <!-- Ambient vignette & warm dust sheen over live granary canvas -->
         <div id="menu-backdrop" class="menu-backdrop"></div>
+        <!-- Smooth screen & level transition wipe -->
+        <div id="screen-transition" class="screen-transition" aria-hidden="true"></div>
 
         <!-- 1. Main Menu Screen -->
         <section id="screen-main" class="menu-screen is-active" aria-label="Main Menu">
@@ -158,8 +160,16 @@
 
               <div class="setting-row">
                 <div class="setting-info">
-                  <label for="setting-sfx">UI Sound Effects</label>
-                  <span class="setting-desc">Enable button hover, click, and unlock chimes</span>
+                  <label for="setting-music">Background Music</label>
+                  <span class="setting-desc">Enable ambient industrial granary soundtrack</span>
+                </div>
+                <button id="setting-music" class="toggle-btn" type="button" aria-pressed="true">ON</button>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label for="setting-sfx">Sound Effects</label>
+                  <span class="setting-desc">Enable footsteps, jumps, rebounds, embers, hoppers &amp; UI chimes</span>
                 </div>
                 <button id="setting-sfx" class="toggle-btn" type="button" aria-pressed="true">ON</button>
               </div>

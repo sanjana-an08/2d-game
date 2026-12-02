@@ -178,16 +178,31 @@ const STORAGE_KEYS = Object.freeze({
 });
 
 /* --------------------------------------------------------------------------
-   2. Synthesized UI Audio Feedback
+   2. Synthesized Music & Sound Effects Engine (Web Audio API)
    -------------------------------------------------------------------------- */
 
 /**
- * Lightweight Web Audio synthesizer for industrial UI hover, click, and unlock cues.
+ * Procedural Web Audio synthesizer delivering background music and full
+ * gameplay sound effects (footsteps, jump, ember, rebound, thermopile, door, hopper, completion).
  */
 class AudioFeedback {
   constructor(getSettings) {
     this.getSettings = getSettings;
     this.ctx = null;
+    this._noiseBuffer = null;
+    this._musicMasterGain = null;
+    this._musicStep = 0;
+    this._musicTimer = 0;
+    this.musicActive = false;
+    this.userInteracted = false;
+    this.sfxLog = [];
+  }
+
+  _recordSfx(name) {
+    this.sfxLog.push(name);
+    if (this.sfxLog.length > 30) {
+      this.sfxLog.shift();
+    }
   }
 
   _ensureContext() {
@@ -198,10 +213,29 @@ class AudioFeedback {
     if (this.ctx && this.ctx.state === "suspended") {
       this.ctx.resume().catch(() => {});
     }
+    if (this.ctx && !this._musicMasterGain) {
+      this._musicMasterGain = this.ctx.createGain();
+      this._musicMasterGain.gain.value = 0;
+      this._musicMasterGain.connect(this.ctx.destination);
+    }
+    if (this.ctx && !this._noiseBuffer) {
+      const len = Math.floor(this.ctx.sampleRate * 0.25);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i += 1) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      this._noiseBuffer = buf;
+    }
     return this.ctx;
   }
 
-  _playTone(freq, duration, type = "triangle", gainMultiplier = 0.08, endFreq = null) {
+  markUserGesture() {
+    this.userInteracted = true;
+    this._ensureContext();
+  }
+
+  _playTone(freq, duration, type = "triangle", gainMultiplier = 0.08, endFreq = null, delay = 0, filterHz = null) {
     const settings = this.getSettings();
     if (!settings.sfxEnabled || settings.volume <= 0) {
       return;
@@ -210,83 +244,245 @@ class AudioFeedback {
     const ctx = this._ensureContext();
     if (!ctx) return;
 
-    const now = ctx.currentTime;
+    const startTime = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
     const volume = (settings.volume / 100) * gainMultiplier;
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.setValueAtTime(freq, startTime);
     if (endFreq !== null) {
-      osc.frequency.exponentialRampToValueAtTime(endFreq, now + duration);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), startTime + duration);
     }
 
-    gain.gain.setValueAtTime(Math.max(0.0001, volume), now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(Math.max(0.0002, volume), startTime + Math.min(0.015, duration * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
 
-    osc.connect(gain);
+    if (filterHz) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(filterHz, startTime);
+      osc.connect(filter);
+      filter.connect(gain);
+    } else {
+      osc.connect(gain);
+    }
     gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + duration);
+    osc.start(startTime);
+    osc.stop(startTime + duration + 0.01);
+  }
+
+  _playNoise(duration, gainMultiplier = 0.04, filterType = "bandpass", filterHz = 900, delay = 0) {
+    const settings = this.getSettings();
+    if (!settings.sfxEnabled || settings.volume <= 0) {
+      return;
+    }
+    const ctx = this._ensureContext();
+    if (!ctx || !this._noiseBuffer) return;
+
+    const startTime = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(filterHz, startTime);
+    filter.Q.setValueAtTime(1.4, startTime);
+
+    const gain = ctx.createGain();
+    const volume = (settings.volume / 100) * gainMultiplier;
+    gain.gain.setValueAtTime(Math.max(0.0001, volume), startTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(startTime);
+    src.stop(startTime + duration + 0.01);
+  }
+
+  /** Updates procedural industrial background music each frame cleanly. */
+  updateMusic(dt, state) {
+    const settings = this.getSettings();
+    const shouldPlay = Boolean(settings.musicEnabled && settings.volume > 0 && this.userInteracted);
+
+    if (!shouldPlay) {
+      if (this._musicMasterGain && this.ctx) {
+        this._musicMasterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+      }
+      this.musicActive = false;
+      return;
+    }
+
+    const ctx = this._ensureContext();
+    if (!ctx || !this._musicMasterGain) return;
+
+    const modeScale = state && state.mode === GAME_STATES.PLAYING ? 0.16 : 0.08;
+    const targetGain = (settings.volume / 100) * modeScale;
+    this._musicMasterGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.12);
+    this.musicActive = true;
+
+    this._musicTimer -= dt;
+    if (this._musicTimer > 0) return;
+    this._musicTimer = state && state.currentLevel === 7 ? 0.34 : 0.42;
+
+    const step = this._musicStep % 16;
+    this._musicStep += 1;
+
+    const isFinale = state && state.currentLevel === 7;
+    const bassSeq = isFinale
+      ? [110, 110, 130.81, 146.83, 164.81, 146.83, 130.81, 98]
+      : [110, 110, 146.83, 130.81, 98, 98, 130.81, 146.83];
+    const leadSeq = isFinale
+      ? [440, 523.25, 659.25, 587.33, 440, 523.25, 659.25, 783.99, 659.25, 587.33, 523.25, 440, 392, 440, 523.25, 587.33]
+      : [220, 261.63, 329.63, 392, 440, 392, 329.63, 293.66, 220, 293.66, 329.63, 440, 392, 329.63, 261.63, 293.66];
+
+    const now = ctx.currentTime;
+
+    // Warm deep bass pulse every 2 beats
+    if (step % 2 === 0) {
+      const bassOsc = ctx.createOscillator();
+      const bassGain = ctx.createGain();
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(360, now);
+      bassOsc.type = "triangle";
+      bassOsc.frequency.setValueAtTime(bassSeq[Math.floor(step / 2) % bassSeq.length], now);
+      bassGain.gain.setValueAtTime(0.0001, now);
+      bassGain.gain.linearRampToValueAtTime(0.32, now + 0.04);
+      bassGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+      bassOsc.connect(lp);
+      lp.connect(bassGain);
+      bassGain.connect(this._musicMasterGain);
+      bassOsc.start(now);
+      bassOsc.stop(now + 0.68);
+    }
+
+    // Soft glowing thermocouple bell pluck on main notes
+    if (step % 2 === 0 || (isFinale && step % 4 === 3)) {
+      const bellOsc = ctx.createOscillator();
+      const bellGain = ctx.createGain();
+      bellOsc.type = "sine";
+      bellOsc.frequency.setValueAtTime(leadSeq[step], now);
+      bellGain.gain.setValueAtTime(0.0001, now);
+      bellGain.gain.linearRampToValueAtTime(0.16, now + 0.02);
+      bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      bellOsc.connect(bellGain);
+      bellGain.connect(this._musicMasterGain);
+      bellOsc.start(now);
+      bellOsc.stop(now + 0.38);
+    }
   }
 
   playHover() {
+    this._recordSfx("hover");
     this._playTone(340, 0.045, "sine", 0.035, 420);
   }
 
   playClick() {
+    this._recordSfx("click");
     this._playTone(260, 0.075, "triangle", 0.09, 170);
   }
 
   playStart() {
+    this._recordSfx("start");
     this._playTone(290, 0.14, "triangle", 0.1, 520);
   }
 
+  playWalkStep(stepIndex = 0, onMetal = false) {
+    this._recordSfx("walk");
+    const pitchMod = stepIndex % 2 === 0 ? 1.0 : 0.92;
+    this._playTone((onMetal ? 145 : 96) * pitchMod, 0.045, "triangle", 0.035, 58, 0, 420);
+    this._playNoise(0.04, 0.02, "bandpass", onMetal ? 1400 : 750);
+  }
+
   playUnlock() {
+    this._recordSfx("unlock");
     this._playTone(440, 0.16, "triangle", 0.11, 660);
-    setTimeout(() => this._playTone(660, 0.22, "sine", 0.1, 880), 95);
+    this._playTone(660, 0.22, "sine", 0.1, 880, 0.095);
   }
 
   playJump() {
-    this._playTone(210, 0.11, "triangle", 0.065, 390);
+    this._recordSfx("jump");
+    this._playTone(205, 0.12, "triangle", 0.068, 430);
+    this._playTone(310, 0.09, "sine", 0.035, 560, 0.02);
   }
 
   playLand() {
-    this._playTone(130, 0.07, "sine", 0.055, 78);
+    this._recordSfx("land");
+    this._playTone(132, 0.08, "sine", 0.06, 62);
+    this._playNoise(0.055, 0.028, "lowpass", 650);
   }
 
   playEmberActivate() {
-    this._playTone(320, 0.16, "triangle", 0.1, 640);
-    setTimeout(() => this._playTone(540, 0.14, "sine", 0.08, 760), 45);
+    this._recordSfx("ember");
+    this._playTone(320, 0.16, "triangle", 0.1, 660);
+    this._playTone(540, 0.16, "sine", 0.08, 810, 0.045);
+    this._playNoise(0.14, 0.045, "bandpass", 1500);
   }
 
   playBumperHit(reboundCount = 1) {
-    const base = 540 + Math.min(4, reboundCount - 1) * 75;
-    this._playTone(base, 0.095, "sine", 0.085, base + 260);
+    this._recordSfx("rebound");
+    const base = 520 + Math.min(5, reboundCount - 1) * 85;
+    this._playTone(base, 0.1, "sine", 0.085, base + 260);
+    this._playTone(base * 1.5, 0.08, "triangle", 0.045, base * 1.8, 0.015);
   }
 
-  playArrayCharge() {
-    this._playTone(420, 0.18, "triangle", 0.11, 840);
-    setTimeout(() => this._playTone(720, 0.22, "sine", 0.09, 1080), 80);
+  playArrayCharge(isFullyCharged = false) {
+    this._recordSfx(isFullyCharged ? "thermopile_full" : "thermopile_charge");
+    this._playTone(420, 0.18, "triangle", 0.1, 840);
+    this._playTone(680, 0.22, "sine", 0.085, 1020, 0.07);
+    if (isFullyCharged) {
+      this._playTone(523.25, 0.14, "triangle", 0.08, 659.25, 0.12);
+      this._playTone(783.99, 0.26, "sine", 0.1, 1046.5, 0.21);
+    }
   }
 
   playDirectReject() {
-    this._playTone(170, 0.14, "sawtooth", 0.06, 110);
+    this._recordSfx("reject");
+    this._playTone(170, 0.14, "sawtooth", 0.06, 110, 0, 720);
   }
 
   playAlignTick() {
-    this._playTone(480, 0.03, "square", 0.025, 520);
+    this._recordSfx("align");
+    this._playTone(480, 0.03, "square", 0.024, 520, 0, 1400);
   }
 
   playDoorUnlock() {
-    this._playTone(220, 0.14, "triangle", 0.1, 330);
-    setTimeout(() => this._playTone(440, 0.16, "triangle", 0.1, 660), 90);
-    setTimeout(() => this._playTone(660, 0.24, "sine", 0.11, 880), 190);
+    this._recordSfx("door_unlock");
+    this._playNoise(0.16, 0.04, "bandpass", 1100);
+    this._playTone(115, 0.14, "triangle", 0.09, 72);
+    this._playTone(330, 0.15, "triangle", 0.095, 495, 0.08);
+    this._playTone(660, 0.25, "sine", 0.11, 880, 0.18);
+  }
+
+  playHopperWarning() {
+    this._recordSfx("hopper_warn");
+    this._playTone(740, 0.06, "square", 0.03, 620, 0, 1600);
+    this._playTone(740, 0.06, "square", 0.03, 620, 0.09, 1600);
+  }
+
+  playHopperMove() {
+    this._recordSfx("hopper_move");
+    this._playTone(135, 0.18, "sawtooth", 0.04, 92, 0, 420);
+    this._playNoise(0.14, 0.025, "lowpass", 520);
   }
 
   playHazardHit() {
-    this._playTone(150, 0.16, "sawtooth", 0.1, 75);
-    setTimeout(() => this._playTone(115, 0.22, "square", 0.08, 65), 75);
+    this._recordSfx("hazard");
+    this._playTone(150, 0.16, "sawtooth", 0.1, 75, 0, 820);
+    this._playTone(115, 0.22, "square", 0.08, 65, 0.075, 700);
+  }
+
+  playLevelComplete(isGrandFinale = false) {
+    this._recordSfx(isGrandFinale ? "grand_victory" : "level_complete");
+    const notes = isGrandFinale
+      ? [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98]
+      : [440, 554.37, 659.25, 880];
+    notes.forEach((n, i) => {
+      this._playTone(n, i === notes.length - 1 ? 0.36 : 0.15, "triangle", 0.1, n * 1.02, i * 0.09);
+    });
   }
 }
 
@@ -981,11 +1177,11 @@ class Player {
     this.edgeState = CollisionUtils.detectPlatformEdge(this, this.currentSurface);
     this.shadowY = CollisionUtils.findSurfaceBelow(this, colliders, bounds.floorY);
 
-    // 6) Animation state & squash-and-stretch recovery
-    this._updateAnimationState(dt);
+    // 6) Animation state & squash-and-stretch recovery + rhythmic footstep audio/dust
+    this._updateAnimationState(dt, audio);
   }
 
-  _updateAnimationState(dt) {
+  _updateAnimationState(dt, audio = null) {
     const recovery = Math.min(1, dt * 14);
     this.scaleX += (1 - this.scaleX) * recovery;
     this.scaleY += (1 - this.scaleY) * recovery;
@@ -1006,7 +1202,19 @@ class Player {
 
     if (Math.abs(this.vx) > 18) {
       this.animState = "walk";
+      const prevStep = Math.floor(this.walkPhase / Math.PI);
       this.walkPhase += (Math.abs(this.vx) / this.maxSpeed) * dt * 13.5;
+      const nextStep = Math.floor(this.walkPhase / Math.PI);
+      if (nextStep !== prevStep) {
+        this._spawnDust(this.x - this.facing * 5, this.y, 2);
+        if (audio) {
+          const onMetal = Boolean(
+            this.currentSurface &&
+            (this.currentSurface.kind === "terrace" || this.currentSurface.kind === "elevated")
+          );
+          audio.playWalkStep(nextStep, onMetal);
+        }
+      }
     } else {
       this.animState = "idle";
       this.walkPhase = 0;
@@ -1766,10 +1974,10 @@ class CoolingEmber {
       ctx.stroke();
     }
 
-    // 3. Radial glow aura (intensifies when ready or active)
+    // 3. Radial glow aura & outer thermal shimmer wave (intensifies when ready or active)
     const isCooling = this.state === EMBER_STATES.COOLDOWN;
-    const auraRadius = this.state === EMBER_STATES.ACTIVE ? 54 : isCooling ? 24 : 38 + pulse * 6;
-    const auraAlpha = this.state === EMBER_STATES.ACTIVE ? 0.72 : isCooling ? 0.16 : 0.42 + pulse * 0.15;
+    const auraRadius = this.state === EMBER_STATES.ACTIVE ? 58 : isCooling ? 24 : 42 + pulse * 8;
+    const auraAlpha = this.state === EMBER_STATES.ACTIVE ? 0.78 : isCooling ? 0.16 : 0.46 + pulse * 0.16;
 
     const aura = ctx.createRadialGradient(ox, oy, 3, ox, oy, auraRadius);
     aura.addColorStop(0, `rgba(255, 227, 156, ${auraAlpha})`);
@@ -1779,6 +1987,15 @@ class CoolingEmber {
     ctx.beginPath();
     ctx.arc(ox, oy, auraRadius, 0, Math.PI * 2);
     ctx.fill();
+
+    if (!isCooling) {
+      const shimmerR = this.radius + 11 + Math.sin(this.phase * 2.1) * 3.5;
+      ctx.strokeStyle = `rgba(255, 185, 92, ${0.18 + pulse * 0.18})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(ox, oy, shimmerR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // 4. Energy source status indicator ring around ember
     const ringRadius = this.radius + 7;
@@ -2014,17 +2231,23 @@ class BumperWall {
 
     ctx.restore();
 
-    // Expanding rebound shockwave ripples at contact coordinates
+    // Expanding dual rebound shockwave ripples at contact coordinates
     if (this.reboundWaves.length > 0) {
       ctx.save();
       for (const w of this.reboundWaves) {
         const progress = 1 - w.life / w.maxLife;
-        const r = 8 + progress * 34;
+        const r = 8 + progress * 38;
         const alpha = Math.max(0, w.life / w.maxLife);
-        ctx.strokeStyle = `rgba(255, 227, 156, ${alpha * 0.9})`;
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = `rgba(255, 227, 156, ${alpha * 0.92})`;
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.arc(w.x, w.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 118, 24, ${alpha * 0.65})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, r * 0.62, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.restore();
@@ -2272,6 +2495,19 @@ class Thermopile {
       ctx.beginPath();
       ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
       ctx.fill();
+
+      // Orbiting thermal plasma arcs while charging or active
+      const arcSpeed = this.state === THERMOPILE_STATES.FULLY_CHARGED ? time * 3.4 : time * 2.1;
+      ctx.strokeStyle = this.state === THERMOPILE_STATES.FULLY_CHARGED
+        ? `rgba(142, 242, 156, ${0.48 + pulse * 0.25})`
+        : `rgba(255, 185, 84, ${0.34 + chargeRatio * 0.25})`;
+      ctx.lineWidth = 2;
+      for (let a = 0; a < 2; a += 1) {
+        const aStart = arcSpeed + a * Math.PI;
+        ctx.beginPath();
+        ctx.arc(cx, cy, this.radius + 11, aStart, aStart + 0.95);
+        ctx.stroke();
+      }
     }
 
     // 2. Rotatable intake sightline cone & collector dish
@@ -2469,7 +2705,7 @@ class EnergyPulse {
           this.trail.push({ x: this.x, y: this.y });
           this.alive = false;
           if (result.accepted) {
-            if (audio) audio.playArrayCharge();
+            if (audio) audio.playArrayCharge(tp.state === THERMOPILE_STATES.FULLY_CHARGED);
             if (onParticles) onParticles(this.x, this.y, 18, true);
           } else {
             if (audio) audio.playDirectReject();
@@ -2810,6 +3046,15 @@ class AuxiliaryDoor {
       portalGrad.addColorStop(1, "#fff6d6");
       ctx.fillStyle = portalGrad;
       ctx.fillRect(innerX, innerY, innerW, innerH);
+
+      // Rising shimmer bands inside opened doorway portal
+      if (easeOpen > 0.15) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${0.26 * easeOpen})`;
+        for (let b = 0; b < 3; b += 1) {
+          const sy = innerY + innerH - (((time * 48 + b * 36) % innerH));
+          ctx.fillRect(innerX + 3, sy, innerW - 6, 4);
+        }
+      }
     } else {
       ctx.fillStyle = "#110e0d";
       ctx.fillRect(innerX, innerY, innerW, innerH);
@@ -3021,7 +3266,7 @@ class CloggedHopper {
     return CollisionUtils.aabbIntersects(pRect, this.getHitbox());
   }
 
-  update(dt, player = null) {
+  update(dt, player = null, audio = null) {
     this.smokePhase += dt * 3.8;
     if (this.hitFlash > 0) {
       this.hitFlash = Math.max(0, this.hitFlash - dt * 2.4);
@@ -3033,6 +3278,9 @@ class CloggedHopper {
         if (this.cycleTimer >= this.dwellDuration) {
           this.cycleState = "warning";
           this.cycleTimer = 0;
+          if (audio && this.isPlayerNear) {
+            audio.playHopperWarning();
+          }
         }
       } else if (this.cycleState === "warning") {
         if (this.cycleTimer >= this.warningDuration) {
@@ -3040,6 +3288,9 @@ class CloggedHopper {
           this.cycleTimer = 0;
           this.moveFromX = this.x;
           this.moveToX = this.moveDir > 0 ? this.patrolMaxX : this.patrolMinX;
+          if (audio) {
+            audio.playHopperMove();
+          }
         }
       } else if (this.cycleState === "moving") {
         const t = Math.min(1, this.cycleTimer / this.moveDuration);
@@ -3113,8 +3364,27 @@ class CloggedHopper {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // 3. Base flange & yellow/black hazard caution chevrons
+    // 3. Base flange & yellow/black hazard caution chevrons (+ rolling rail wheels on moving hoppers)
     DrawUtils.outlinedRect(ctx, this.x - hw * 0.78, this.y - 10, this.width * 0.78, 10, "#231a18", C.metalOutline, 1.8);
+    if (this.isMovingType) {
+      const wheelRot = this.x * 0.12;
+      [-hw * 0.45, hw * 0.45].forEach((wxOff) => {
+        const wx = this.x + wxOff;
+        const wy = this.y - 2;
+        ctx.fillStyle = C.metalLight;
+        ctx.strokeStyle = C.metalOutline;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(wx, wy, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = C.grainBright;
+        ctx.beginPath();
+        ctx.moveTo(wx + Math.cos(wheelRot) * 3.5, wy + Math.sin(wheelRot) * 3.5);
+        ctx.lineTo(wx - Math.cos(wheelRot) * 3.5, wy - Math.sin(wheelRot) * 3.5);
+        ctx.stroke();
+      });
+    }
     ctx.save();
     ctx.beginPath();
     ctx.rect(this.x - hw * 0.74, this.y - 9, this.width * 0.74, 8);
@@ -3224,6 +3494,7 @@ class GameState {
     this.lastRewardBreakdown = null;
     this.settings = {
       volume: 70,
+      musicEnabled: true,
       sfxEnabled: true,
       ambientParticles: true,
       showTelemetry: false,
@@ -3388,6 +3659,9 @@ class GameState {
       const parsed = JSON.parse(raw);
       if (typeof parsed.volume === "number") {
         this.settings.volume = Math.max(0, Math.min(100, parsed.volume));
+      }
+      if (typeof parsed.musicEnabled === "boolean") {
+        this.settings.musicEnabled = parsed.musicEnabled;
       }
       if (typeof parsed.sfxEnabled === "boolean") {
         this.settings.sfxEnabled = parsed.sfxEnabled;
@@ -6603,7 +6877,7 @@ class EnvironmentScene {
       tp.update(dt, player, pointer);
     });
     this.hoppers.forEach((hopper) => {
-      hopper.update(dt, player);
+      hopper.update(dt, player, audio);
       if (player && player.invulnTimer <= 0 && hopper.checkCollision(player)) {
         hopper.hitFlash = 1;
         this.hazardHitCount += 1;
