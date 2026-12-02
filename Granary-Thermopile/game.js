@@ -109,14 +109,13 @@ const LEVELS = Object.freeze([
   },
   {
     number: 3,
-    name: "Conveyor Junction",
-    difficulty: "Normal",
-    description: "Synchronize twin grain belts and clear clogged diverter valves.",
-    sector: "Sector 03 • Conveyor Junction",
-    spawn: { x: 640, y: 608 },
+    name: "THE SILO PASSAGE",
+    difficulty: "Easy",
+    description: "Terraced silo passage: climb multi-tier chutes, align multiple bumper walls, and charge dual thermopiles.",
+    sector: "THE SILO PASSAGE • Easy",
+    spawn: { x: 105, y: 608 },
     doors: [
-      { x: 54, y: 608, label: "WEST-03", requiredThermopiles: [0] },
-      { x: 1170, y: 608, label: "EAST-03", requiredThermopiles: [2] },
+      { x: 1170, y: 608, label: "EXIT-03", requiredThermopiles: [0, 1] },
     ],
   },
   {
@@ -2240,15 +2239,20 @@ class Thermopile {
       ctx.strokeRect(this.x - 3, this.y - 3, this.width + 6, this.height + 6);
     }
 
-    // 5. Individual Charging Percentage & State Pill above Thermopile
-    const stateLabel =
-      this.state === THERMOPILE_STATES.FULLY_CHARGED
-        ? "CHARGED"
-        : this.state === THERMOPILE_STATES.CHARGING
-          ? "CHARGING"
-          : "INACTIVE";
-    const badgeText = `${this.chargePercent}% ${stateLabel}`;
-    const badgeW = Math.max(76, badgeText.length * 6.4 + 14);
+    // Completed vs incomplete indicator LED dome on top-right corner of housing
+    const isComplete = this.state === THERMOPILE_STATES.FULLY_CHARGED;
+    const isCharging = this.state === THERMOPILE_STATES.CHARGING;
+    DrawUtils.outlinedRect(ctx, this.right - 12, this.y + 3, 9, 9, C.metalDark, C.metalOutline, 1.2);
+    ctx.fillStyle = isComplete ? "#72c97a" : isCharging ? C.energyBright : "#e05d44";
+    ctx.fillRect(this.right - 10, this.y + 5, 5, 5);
+
+    // 5. Individual Charging Percentage & Complete/Incomplete State Pill above Thermopile
+    const badgeText = isComplete
+      ? `✓ COMPLETE ${this.chargePercent}%`
+      : isCharging
+        ? `○ CHARGING ${this.chargePercent}%`
+        : `○ INCOMPLETE ${this.chargePercent}%`;
+    const badgeW = Math.max(92, badgeText.length * 6.3 + 16);
     const badgeY = this.y - 26;
 
     DrawUtils.outlinedRect(
@@ -2258,15 +2262,10 @@ class Thermopile {
       badgeW,
       19,
       C.hudBg,
-      this.state === THERMOPILE_STATES.FULLY_CHARGED ? C.energyHot : C.hudBorder,
+      isComplete ? "#72c97a" : isCharging ? C.energyBright : "#b85a47",
       1.5
     );
-    ctx.fillStyle =
-      this.state === THERMOPILE_STATES.FULLY_CHARGED
-        ? C.energyHot
-        : this.state === THERMOPILE_STATES.CHARGING
-          ? C.energyBright
-          : C.textMuted;
+    ctx.fillStyle = isComplete ? "#a8f0ae" : isCharging ? C.energyBright : "#ffb3a1";
     ctx.font = "700 10px Consolas, monospace";
     ctx.textAlign = "center";
     ctx.fillText(badgeText, cx, badgeY + 13);
@@ -2779,7 +2778,7 @@ class AuxiliaryDoor {
       const tp = thermopiles[tpIdx];
       const dotX = barX + barW - 8 - (dotCount - 1 - i) * 9;
       const dotY = barY + 8;
-      ctx.fillStyle = tp && tp.isCharged ? "#ffe39c" : tp && tp.chargeValue > 0 ? C.energyBright : "#4a3d35";
+      ctx.fillStyle = tp && tp.isCharged ? "#72c97a" : tp && tp.chargeValue > 0 ? C.energyBright : "#e05d44";
       ctx.beginPath();
       ctx.arc(dotX, dotY, 3, 0, Math.PI * 2);
       ctx.fill();
@@ -3665,9 +3664,11 @@ class EnvironmentScene {
   constructor() {
     this.particles = new AtmosphericParticles(52);
     this.isTutorialRoom = false;
+    this.usesMainHall = true;
     this.activeLevelNumber = 0;
     this.tutorialPhase = 1;
     this.level2Phase = 4;
+    this.level3Phase = 7;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.selectedBumperIndex = 1;
@@ -3682,17 +3683,19 @@ class EnvironmentScene {
     this.activePathPreview = null;
     this.auxiliaryDoors = [];
 
-    this._setupMainElevatorHall(3);
+    this._setupMainElevatorHall(0);
   }
 
   /**
-   * Builds the full industrial grain elevator hall (used for Title showcase and Levels 3-7).
+   * Builds the full industrial grain elevator hall (used for Title showcase and Levels 4-7).
    */
-  _setupMainElevatorHall(levelNumber = 3) {
+  _setupMainElevatorHall(levelNumber = 0) {
     this.isTutorialRoom = false;
+    this.usesMainHall = true;
     this.activeLevelNumber = levelNumber;
     this.tutorialPhase = 0;
     this.level2Phase = 0;
+    this.level3Phase = 0;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.silos = [
@@ -3801,7 +3804,7 @@ class EnvironmentScene {
       new Thermopile({ cx: 1044, cy: 492, label: "Silo-02 Chute Array", alignmentDeg: -130 }),
     ];
 
-    const levelCfg = LEVELS[levelNumber - 1] || LEVELS[1];
+    const levelCfg = levelNumber >= 1 ? (LEVELS[levelNumber - 1] || LEVELS[3]) : LEVELS[3];
     const doorDefs = Array.isArray(levelCfg.doors) ? levelCfg.doors : [];
     this.auxiliaryDoors = doorDefs.map((d) => new AuxiliaryDoor(d));
     this.resetEnergyMechanics();
@@ -3814,9 +3817,11 @@ class EnvironmentScene {
    */
   _setupTutorialRoom() {
     this.isTutorialRoom = true;
+    this.usesMainHall = false;
     this.activeLevelNumber = 1;
     this.tutorialPhase = 1;
     this.level2Phase = 0;
+    this.level3Phase = 0;
     this.playBounds = { minX: 150, maxX: 1130, minY: 140, floorY: 608 };
 
     // Simple framing grain silos outside the cozy tutorial room walls
@@ -3942,9 +3947,11 @@ class EnvironmentScene {
    */
   _setupLevel2Room() {
     this.isTutorialRoom = false;
+    this.usesMainHall = false;
     this.activeLevelNumber = 2;
     this.tutorialPhase = 0;
     this.level2Phase = 4;
+    this.level3Phase = 0;
     this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
 
     this.silos = [
@@ -4115,20 +4122,250 @@ class EnvironmentScene {
     return { solids, oneWayPlatforms, chutes, platformEdges };
   }
 
+  /**
+   * Builds Level 3 ("THE SILO PASSAGE"): a larger multi-tiered terraced grain
+   * elevator with 5 terraced platforms, 5 grain chute structures, 4 angled
+   * bumper walls, 2 Cooling Embers, 2 Thermopile arrays (TP-1 & TP-2), and
+   * EXIT-03 unlocked only when both arrays reach 100%.
+   */
+  _setupLevel3Passage() {
+    this.isTutorialRoom = false;
+    this.usesMainHall = false;
+    this.activeLevelNumber = 3;
+    this.tutorialPhase = 0;
+    this.level2Phase = 0;
+    this.level3Phase = 7;
+    this.playBounds = { minX: 26, maxX: CONFIG.LOGICAL_WIDTH - 26, minY: 112, floorY: 608 };
+
+    this.silos = [
+      new GrainSilo({
+        x: 44,
+        y: 126,
+        width: 120,
+        height: 300,
+        grainLevel: 0.84,
+        hasHeaterBands: true,
+        label: "SILO-01",
+      }),
+      new GrainSilo({
+        x: 1110,
+        y: 126,
+        width: 126,
+        height: 300,
+        grainLevel: 0.78,
+        hasHeaterBands: true,
+        label: "SILO-02",
+      }),
+    ];
+
+    // 5 multi-tier terraced storage platforms forming the Silo Passage
+    this.platforms = [
+      new TerracedPlatform({
+        x: 200,
+        y: 472,
+        width: 245,
+        deckHeight: 20,
+        supportHeight: 136,
+        style: "hybrid",
+      }),
+      new TerracedPlatform({
+        x: 185,
+        y: 342,
+        width: 160,
+        deckHeight: 20,
+        supportHeight: 130,
+        style: "wood",
+      }),
+      new TerracedPlatform({
+        x: 525,
+        y: 418,
+        width: 230,
+        deckHeight: 20,
+        supportHeight: 190,
+        style: "metal",
+      }),
+      new TerracedPlatform({
+        x: 825,
+        y: 332,
+        width: 150,
+        deckHeight: 20,
+        supportHeight: 146,
+        style: "wood",
+      }),
+      new TerracedPlatform({
+        x: 840,
+        y: 478,
+        width: 235,
+        deckHeight: 20,
+        supportHeight: 130,
+        style: "hybrid",
+      }),
+    ];
+
+    // 5 industrial grain chute structures linking silos, terraces, and conveyors
+    this.chutes = [
+      new GrainChute({ x1: 150, y1: 232, x2: 255, y2: 326, width: 22, pourDrop: 0 }),
+      new GrainChute({ x1: 330, y1: 352, x2: 540, y2: 428, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 620, y1: 438, x2: 668, y2: 526, width: 20, pourDrop: 18 }),
+      new GrainChute({ x1: 735, y1: 428, x2: 845, y2: 342, width: 20, pourDrop: 0 }),
+      new GrainChute({ x1: 755, y1: 556, x2: 860, y2: 488, width: 20, pourDrop: 0 }),
+    ];
+
+    this.conveyors = [
+      new ConveyorSystem({ x: 78, y: 562, width: 220, height: 18, legHeight: 46, direction: 1, speed: 46 }),
+      new ConveyorSystem({ x: 500, y: 546, width: 280, height: 18, legHeight: 62, direction: 1, speed: 50 }),
+    ];
+
+    this.pipes = [
+      new EnergyPipe([[585, 412], [585, 578], [1170, 578], [1170, 588]], { width: 10, phaseOffset: 0.4 }),
+      new EnergyPipe([[1016, 472], [1016, 560], [1152, 560], [1152, 588]], { width: 10, phaseOffset: 1.4 }),
+      new EnergyPipe([[164, 210], [450, 210], [450, 168]], { width: 10, phaseOffset: 2.2 }),
+    ];
+
+    this.sackClusters = [
+      new GrainSackCluster({ x: 295, y: 472, count: 3, hasCrate: true }),
+      new GrainSackCluster({ x: 206, y: 342, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 534, y: 418, count: 2, hasCrate: false }),
+      new GrainSackCluster({ x: 895, y: 332, count: 2, hasCrate: true }),
+      new GrainSackCluster({ x: 865, y: 478, count: 3, hasCrate: true }),
+    ];
+
+    this.colliders = this._buildLevel3Colliders();
+
+    this.embers = [
+      new CoolingEmber({ x: 245, y: 472, label: "West Terrace Ember", aimY: -0.68 }),
+      new CoolingEmber({ x: 710, y: 418, label: "Bridge Passage Ember", aimY: -0.68 }),
+    ];
+
+    // 4 rotatable angled bumper walls split across West & East rebound circuits
+    this.bumperWalls = [
+      new BumperWall({ cx: 415, cy: 286, width: 126, height: 18, angleDeg: -42, label: "West Silo Bumper" }),
+      new BumperWall({ cx: 640, cy: 294, width: 114, height: 18, angleDeg: 38, label: "Central Passage Bumper" }),
+      new BumperWall({ cx: 910, cy: 204, width: 122, height: 18, angleDeg: 6, label: "East Loft Bumper" }),
+      new BumperWall({ cx: 1044, cy: 240, width: 108, height: 18, angleDeg: 28, label: "Silo-02 Deflector Bumper" }),
+    ];
+
+    // Dual thermopile arrays: both must reach 100% to unlock EXIT-03
+    this.thermopiles = [
+      new Thermopile({
+        cx: 578,
+        cy: 386,
+        label: "West Passage Array",
+        alignmentDeg: -60,
+        singleHitCharge: false,
+      }),
+      new Thermopile({
+        cx: 1012,
+        cy: 446,
+        label: "East Silo Array",
+        alignmentDeg: -85,
+        singleHitCharge: false,
+      }),
+    ];
+
+    const level3Cfg = LEVELS[2];
+    this.auxiliaryDoors = level3Cfg.doors.map((d) => new AuxiliaryDoor(d));
+    this.selectedBumperIndex = 0;
+    this.resetEnergyMechanics();
+  }
+
+  /** Builds colliders for Level 3 ("THE SILO PASSAGE"). */
+  _buildLevel3Colliders() {
+    const solids = [
+      CollisionUtils.createRect(0, 608, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "ground",
+        label: "Silo Passage Floor",
+      }),
+      CollisionUtils.createRect(0, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "West Passage Wall",
+      }),
+      CollisionUtils.createRect(CONFIG.LOGICAL_WIDTH - 26, 0, 26, CONFIG.LOGICAL_HEIGHT, {
+        kind: "wall",
+        label: "East Passage Wall",
+      }),
+      CollisionUtils.createRect(0, 0, CONFIG.LOGICAL_WIDTH, 112, {
+        kind: "wall",
+        label: "Ceiling Truss",
+      }),
+      CollisionUtils.createRect(44, 112, 120, 314, {
+        kind: "wall",
+        label: "Silo-01 Wall",
+      }),
+      CollisionUtils.createRect(1110, 112, 126, 314, {
+        kind: "wall",
+        label: "Silo-02 Wall",
+      }),
+    ];
+
+    const terraces = this.platforms.map((p, idx) =>
+      CollisionUtils.createRect(p.x, p.y, p.width, p.deckHeight, {
+        kind: "terrace",
+        label: [
+          "West Mid Terrace",
+          "West Upper Loft",
+          "Center Silo Bridge",
+          "East Upper Loft",
+          "East Mid Terrace",
+        ][idx] || `Terrace ${idx + 1}`,
+      })
+    );
+
+    const elevated = [
+      CollisionUtils.createRect(78, 562, 220, 18, {
+        kind: "elevated",
+        label: "Lower West Conveyor",
+      }),
+      CollisionUtils.createRect(500, 546, 280, 18, {
+        kind: "elevated",
+        label: "Center Floor Conveyor",
+      }),
+    ];
+
+    const oneWayPlatforms = [...terraces, ...elevated];
+    const chutes = [
+      CollisionUtils.createSlope(150, 222, 255, 316, {
+        kind: "chute",
+        label: "West Silo Feed Chute",
+      }),
+      CollisionUtils.createSlope(330, 342, 540, 418, {
+        kind: "chute",
+        label: "West Passage Ramp Chute",
+      }),
+      CollisionUtils.createSlope(735, 418, 845, 332, {
+        kind: "chute",
+        label: "East Passage Ascent Chute",
+      }),
+      CollisionUtils.createSlope(755, 546, 860, 478, {
+        kind: "chute",
+        label: "East Conveyor Ramp Chute",
+      }),
+    ];
+
+    const platformEdges = oneWayPlatforms.flatMap((p) => [
+      { x: p.left, y: p.top, side: "left", label: p.label },
+      { x: p.right, y: p.top, side: "right", label: p.label },
+    ]);
+
+    return { solids, oneWayPlatforms, chutes, platformEdges };
+  }
+
   /** Configures per-level geometry, energy objects, and AuxiliaryDoors. */
   configureLevel(levelNumber) {
     if (levelNumber === 1) {
       this._setupTutorialRoom();
     } else if (levelNumber === 2) {
       this._setupLevel2Room();
-    } else if (levelNumber >= 3) {
+    } else if (levelNumber === 3) {
+      this._setupLevel3Passage();
+    } else if (levelNumber >= 4) {
       this._setupMainElevatorHall(levelNumber);
     } else {
-      this._setupMainElevatorHall(3);
+      this._setupMainElevatorHall(0);
     }
   }
 
-  /** Updates gameplay phase guidance for Level 1 (Phases 1-3) and Level 2 (Phases 4-6). */
+  /** Updates gameplay phase guidance for Levels 1 (1-3), 2 (4-6), and 3 (7-9). */
   _updateTutorialPhase(player) {
     if (!player) return;
 
@@ -4160,10 +4397,23 @@ class EnvironmentScene {
       if (this.level2Phase === 4 && (anyBumperHit || anyPulseRebounded || (tp && tp.chargeValue > 0))) {
         this.level2Phase = 5;
       }
+      return;
+    }
+
+    if (this.activeLevelNumber === 3) {
+      const anyTpCharging = this.thermopiles.some((t) => t.chargeValue > 0);
+      const anyEmberFired = this.embers.some((e) => e.activationCount >= 1);
+      if ((door && door.unlocked) || anyTpCharging) {
+        this.level3Phase = 9;
+        return;
+      }
+      if (this.level3Phase === 7 && (player.y <= 475 || anyEmberFired || this.embers.some((e) => e.isPlayerNear))) {
+        this.level3Phase = 8;
+      }
     }
   }
 
-  /** Returns concise short instructions matching the active Level 1 or Level 2 phase. */
+  /** Returns concise short instructions matching the active Level 1, 2, or 3 phase. */
   getTutorialBanner() {
     if (this.isTutorialRoom) {
       if (this.tutorialPhase === 1) {
@@ -4209,6 +4459,32 @@ class EnvironmentScene {
       };
     }
 
+    if (this.activeLevelNumber === 3) {
+      const door = this.auxiliaryDoors[0];
+      if (this.level3Phase === 7) {
+        return {
+          tag: "PHASE 7 • TERRACED CHUTE NAVIGATION",
+          text: "Climb the terraced decks & sloped grain chutes to reach the West and Bridge Cooling Embers!",
+        };
+      }
+      if (this.level3Phase === 8) {
+        return {
+          tag: "PHASE 8 • MULTIPLE BUMPER WALLS",
+          text: "Align the 4 angled bumpers ([Tab] cycle, [Q]/[E] or Drag) & activate Embers ([E]) to charge TP-1 and TP-2!",
+        };
+      }
+      if (door && door.unlocked) {
+        return {
+          tag: "PHASE 9 • DUAL THERMOPILE COLLECTION COMPLETE",
+          text: "Both TP-1 and TP-2 are 100% COMPLETE! Enter the unlocked EXIT-03 door on the right to clear THE SILO PASSAGE.",
+        };
+      }
+      return {
+        tag: "PHASE 9 • DUAL THERMOPILE COLLECTION",
+        text: "Charge BOTH Thermopiles (TP-1 & TP-2) to 100% — EXIT-03 unlocks only once both meters are COMPLETE!",
+      };
+    }
+
     return null;
   }
 
@@ -4220,7 +4496,7 @@ class EnvironmentScene {
     if (this.auxiliaryDoors) {
       this.auxiliaryDoors.forEach((d) => d.reset());
     }
-    this.selectedBumperIndex = this.isTutorialRoom || this.activeLevelNumber === 2 ? 0 : 1;
+    this.selectedBumperIndex = this.usesMainHall ? 1 : 0;
     this.draggingBumperIndex = -1;
     this.selectedThermopileIndex = -1;
     this.draggingThermopileIndex = -1;
@@ -4929,7 +5205,7 @@ class EnvironmentScene {
       DrawUtils.rivetedPlate(ctx, 134, 130, 16, 478, CONFIG.COLORS.metalDark, CONFIG.COLORS.metalMid, CONFIG.COLORS.metalOutline, 36);
       DrawUtils.rivetedPlate(ctx, 1130, 130, 16, 478, CONFIG.COLORS.metalDark, CONFIG.COLORS.metalMid, CONFIG.COLORS.metalOutline, 36);
       DrawUtils.rivetedPlate(ctx, 134, 122, 1012, 18, CONFIG.COLORS.metalDark, CONFIG.COLORS.metalLight, CONFIG.COLORS.metalOutline, 48);
-    } else if (this.activeLevelNumber >= 3) {
+    } else if (this.usesMainHall) {
       // Central Granary Thermopile Core
       this._drawCentralThermopile(ctx, time);
     }
@@ -4944,7 +5220,7 @@ class EnvironmentScene {
     // Conveyors & storage equipment
     this.conveyors.forEach((conveyor) => conveyor.draw(ctx, time));
     this.sackClusters.forEach((cluster) => cluster.draw(ctx));
-    if (!this.isTutorialRoom && this.activeLevelNumber !== 2) {
+    if (this.usesMainHall) {
       this._drawWeighingStation(ctx, 696, 608);
     }
   }
@@ -5172,7 +5448,7 @@ class Renderer {
 
   /** Shows an in-world prompt when the explorer stands near the Thermopile Core. */
   _drawCoreInteractionPrompt(ctx, state) {
-    if (state.mode !== GAME_STATES.PLAYING || this.scene.isTutorialRoom || this.scene.activeLevelNumber === 2) {
+    if (state.mode !== GAME_STATES.PLAYING || !this.scene.usesMainHall) {
       return;
     }
 
@@ -5233,26 +5509,35 @@ class Renderer {
       66
     );
 
-    // Individual thermopile charging percentages
+    // Individual thermopile charging meters with completed / incomplete visual badges
     this.scene.thermopiles.forEach((tp, idx) => {
       const px = 52 + idx * 136;
       const py = 77;
+      const isComplete = tp.state === THERMOPILE_STATES.FULLY_CHARGED;
+      const isCharging = tp.state === THERMOPILE_STATES.CHARGING;
+
       ctx.fillStyle = "#261f1b";
       ctx.fillRect(px, py, 126, 16);
-      ctx.fillStyle =
-        tp.state === THERMOPILE_STATES.FULLY_CHARGED
-          ? C.energyHot
-          : tp.state === THERMOPILE_STATES.CHARGING
-            ? C.energyBright
-            : "#59483b";
+      ctx.fillStyle = isComplete
+        ? "#72c97a"
+        : isCharging
+          ? C.energyBright
+          : "#59483b";
       ctx.fillRect(px + 1, py + 1, Math.max(0, 124 * (tp.displayCharge / 100)), 14);
-      ctx.strokeStyle = C.metalOutline;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = isComplete ? "#a8f0ae" : isCharging ? C.grainBright : C.metalOutline;
+      ctx.lineWidth = isComplete ? 1.5 : 1;
       ctx.strokeRect(px, py, 126, 16);
 
-      ctx.fillStyle = tp.chargePercent >= 50 ? "#120d0a" : C.textPrimary;
+      ctx.fillStyle = isComplete || tp.chargePercent >= 50 ? "#120d0a" : C.textPrimary;
       ctx.font = "700 10px Consolas, monospace";
-      ctx.fillText(`TP-${idx + 1}: ${tp.chargePercent}%`, px + 6, py + 12);
+      const statusIcon = isComplete ? "✓" : "○";
+      ctx.fillText(`TP-${idx + 1}: ${tp.chargePercent}% ${statusIcon}`, px + 6, py + 12);
+
+      // Right-hand status indicator dot (green complete vs red-orange incomplete)
+      ctx.fillStyle = isComplete ? "#235c2a" : isCharging ? C.energyHot : "#e05d44";
+      ctx.beginPath();
+      ctx.arc(px + 117, py + 8, 3.2, 0, Math.PI * 2);
+      ctx.fill();
     });
 
     // Short guided tutorial instruction bar along the bottom floor apron (Level 1)
@@ -5809,7 +6094,7 @@ class Game {
     if (this.input.wasPressed("KeyE")) {
       this.scene.tryActivateNearbyEmber(this.state.player, this.audio);
     }
-    if (this.input.wasPressed("KeyF") && !this.scene.isTutorialRoom && this.scene.activeLevelNumber !== 2) {
+    if (this.input.wasPressed("KeyF") && this.scene.usesMainHall) {
       const distToCore = Math.hypot(this.state.player.x - 640, this.state.player.centerY - 460);
       if (distToCore <= 140) {
         this.completeCurrentLevel();
