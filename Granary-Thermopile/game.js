@@ -1226,6 +1226,9 @@ class Player {
 
   _spawnDust(x, y, count) {
     for (let i = 0; i < count; i += 1) {
+      if (this.dustPuffs.length >= 24) {
+        this.dustPuffs.shift();
+      }
       const side = i % 2 === 0 ? -1 : 1;
       this.dustPuffs.push({
         x: x + side * (4 + Math.random() * 6),
@@ -3527,17 +3530,10 @@ class GameState {
     this.liveScore = 0;
     this.displayScore = this.totalScore;
     this.lastRewardBreakdown = null;
-
-    // Core game resource placeholders
-    this.thermopileTemp = 312.4;
-    this.granaryReserves = 100;
     this.currentSector = LEVELS[0].sector;
 
     // Reset reusable explorer character on the central granary deck
     this.player.reset(CONFIG.LOGICAL_WIDTH * 0.5, 608, true);
-
-    // Entity collections
-    this.entities = [];
   }
 
   /** Prepares state for playing a specific unlocked level (1..7). */
@@ -3550,8 +3546,6 @@ class GameState {
     this.liveScore = 0;
     this.displayScore = this.totalScore;
     this.lastRewardBreakdown = null;
-    this.thermopileTemp = 305 + levelInfo.number * 7.2;
-    this.granaryReserves = 100;
     this.player.reset(spawn.x, spawn.y, true);
   }
 
@@ -6556,9 +6550,12 @@ class EnvironmentScene {
     return null;
   }
 
-  /** Spawns orange spark particles when pulses bounce or charge thermopiles. */
+  /** Spawns orange spark particles (bounded for steady 60fps performance). */
   spawnEnergySparks(x, y, count, bigBurst = false) {
     for (let i = 0; i < count; i += 1) {
+      if (this.energySparks.length >= 160) {
+        this.energySparks.shift();
+      }
       const ang = Math.random() * Math.PI * 2;
       const spd = bigBurst ? 70 + Math.random() * 140 : 28 + Math.random() * 72;
       this.energySparks.push({
@@ -6941,6 +6938,9 @@ class EnvironmentScene {
         );
         if (!pulse.alive) {
           if (pulse.trail.length >= 2) {
+            if (this.fadingTrails.length >= 10) {
+              this.fadingTrails.shift();
+            }
             this.fadingTrails.push({
               points: pulse.trail,
               life: 0.42,
@@ -7722,7 +7722,7 @@ class Renderer {
     ctx.fillStyle = C.grainBright;
     ctx.font = "800 13.5px 'Segoe UI', system-ui, sans-serif";
     const lvlStr = `LVL 0${state.currentLevel}/${LEVELS.length} • ${levelInfo.name}`;
-    ctx.fillText(lvlStr, 46, 27);
+    ctx.fillText(lvlStr, 46, 27, 280);
 
     // Clear 7-sector progress pips + difficulty tag
     for (let i = 1; i <= LEVELS.length; i += 1) {
@@ -8786,10 +8786,6 @@ class Game {
         this.completeCurrentLevel();
       }
     }
-
-    // Reflect individual thermopile charges in Thermopile temperature readout
-    const totalChargePct = this.scene.thermopiles.reduce((sum, tp) => sum + tp.chargeValue, 0);
-    this.state.thermopileTemp = 305 + this.state.currentLevel * 7.2 + totalChargePct * 0.45;
   }
 
   /** Samples frames per second once every 0.5 seconds. */

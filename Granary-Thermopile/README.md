@@ -21,7 +21,17 @@ Granary-Thermopile/
 
 ## Running the Game
 
-Open `Granary-Thermopile/index.html` directly in any modern web browser without a build step, or serve the `Granary-Thermopile/` folder via any static HTTP server.
+1. Open `Granary-Thermopile/index.html` directly in any modern desktop web browser (Chrome, Edge, Firefox, Safari) — no build tools or dependencies required.
+2. Or serve the `Granary-Thermopile/` directory with any local static web server (for example: `python -m http.server 8000` or VS Code Live Server) and open `http://localhost:8000`.
+
+## How to Play
+
+1. Click **Play Game** on the Main Menu to start **Level 1: THE FIRST SPARK**, or choose any unlocked sector in **Level Selection**.
+2. Move and jump across terraced silo decks and grain chutes using `WASD` / Arrow keys and `Space` (`S` / `Down` to drop through elevated terraces).
+3. Stand near a glowing orange **Cooling Ember** and press `E` to fire a heat pulse. Note: a **direct** ember pulse cannot charge a thermopile — it must rebound off at least one angled **Bumper Wall**!
+4. Rotate **Bumper Walls** (`Q` / `E`, `Tab` to cycle, or click-drag / scroll with the mouse) and align **Thermopiles** (`Z` / `C`, `1`–`3`, or drag) until every required array reaches `100%`.
+5. Avoid stationary and moving red-striped **Clogged Auger Hoppers** (contact costs 1 of your 3 lives and respawns you safely; losing all 3 lives ends the attempt with instant Retry).
+6. Once all required Thermopile arrays are charged, walk into the unlocked **Auxiliary Door** to unlock the next level (progress, best scores, stars, rewards, and audio settings save automatically in `localStorage`). Clear all 7 levels and 20 gameplay phases to enter `VAULT-GATE` and earn the **"GRANARY MASTER!"** victory!
 
 ## Main Menu & Progression Features
 
